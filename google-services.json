@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "100855449823",
+    "project_id": "ramco-prolinks",
+    "storage_bucket": "ramco-prolinks.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:100855449823:android:ea5f761dc04a99c4cdc16a",
+        "android_client_info": {
+          "package_name": "com.vijayjr9962.ramcoprolinks"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDH-UM5yhzMQD8RW-p5itGirs5Ag0WmL-A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

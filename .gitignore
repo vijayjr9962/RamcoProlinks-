@@ -41,3 +41,23 @@ example
 # generated native folders
 /ios
 /android
+
+server/.env
+*firebase-adminsdk*.json
+
+# Private settings and keys
+.env
+.env.*
+**/.env
+**/.env.*
+**/*firebase-adminsdk*.json
+
+# Dependencies and local build files
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Local database exports and PDF text files
+*.sql
+server/pdfs/*.txt
