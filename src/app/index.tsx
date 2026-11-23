@@ -32,7 +32,8 @@ type Step =
   | 'home'
   | 'scan'
   | 'catalog'
-  | 'pdf';
+  | 'pdf'
+  | 'chat';
 
 const categories = [
   'Retailer',
@@ -67,7 +68,7 @@ const products = [
     youtubeUrl: 'https://youtu.be/G87ImqxUIoA?si=98CAO3wqb_fqsWPK',
   },
 ];
-const API_BASE_URL = 'http://172.17.1.55:3000';
+const API_BASE_URL = 'https://ramcoprolinks-production.up.railway.app';
 
 // Development OTP only. This does not send an SMS.
 const TEST_OTP = '123456';
@@ -84,6 +85,11 @@ type NotificationItem = {
   message: string;
   created_by: string;
   image_url: string | null;
+};
+
+type ChatMessage = {
+  role: 'user' | 'assistant';
+  content: string;
 };
 
 export default function HomeScreen() {
@@ -105,6 +111,14 @@ export default function HomeScreen() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [popupNotification, setPopupNotification] =
   useState<NotificationItem | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      role: 'assistant',
+      content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?',
+    },
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatLoading, setChatLoading] = useState(false);
 
   useEffect(() => {
   let isActive = true;
@@ -451,6 +465,40 @@ async function registerDevicePushToken(phoneNumber: string) {
   }
 }
 
+  async function sendChatMessage() {
+    const question = chatInput.trim();
+    if (!question || chatLoading) return;
+
+    const userMessage: ChatMessage = { role: 'user', content: question };
+    const nextMessages = [...chatMessages, userMessage];
+    setChatMessages(nextMessages);
+    setChatInput('');
+    setChatLoading(true);
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: nextMessages.slice(-12) }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.message || 'The assistant could not reply.');
+      }
+      setChatMessages((current) => [
+        ...current,
+        { role: 'assistant', content: result.reply },
+      ]);
+    } catch (error) {
+      Alert.alert(
+        'Chat unavailable',
+        error instanceof Error ? error.message : 'Please try again.'
+      );
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
@@ -794,6 +842,13 @@ async function registerDevicePushToken(phoneNumber: string) {
   >
     <Text style={styles.primaryButtonText}>Coupon Redemption</Text>
   </Pressable>
+
+  <Pressable
+    style={styles.moduleButton6}
+    onPress={() => setStep('chat')}
+  >
+    <Text style={styles.primaryButtonText}>AI Assistant</Text>
+  </Pressable>
 </View>
 
               <Pressable style={styles.moduleButton5} onPress={logOut}>
@@ -835,6 +890,68 @@ async function registerDevicePushToken(phoneNumber: string) {
   )}
 </View>
             </>
+          )}
+
+          {step === 'chat' && (
+            <View style={styles.card}>
+              <Pressable onPress={() => setStep('home')}>
+                <Text style={styles.back}>‹ Back to home</Text>
+              </Pressable>
+              <Text style={styles.eyebrow}>RAMCO PROLINKS</Text>
+              <Text style={styles.title}>AI Assistant</Text>
+              <Text style={styles.description}>
+                Ask a question about Ramco Prolinks.
+              </Text>
+
+              <ScrollView
+                style={styles.chatHistory}
+                contentContainerStyle={styles.chatHistoryContent}
+                keyboardShouldPersistTaps="handled"
+              >
+                {chatMessages.map((message, index) => (
+                  <View
+                    key={`${index}-${message.role}`}
+                    style={[
+                      styles.chatBubble,
+                      message.role === 'user'
+                        ? styles.userChatBubble
+                        : styles.assistantChatBubble,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chatMessageText,
+                        message.role === 'user' && styles.userChatMessageText,
+                      ]}
+                    >
+                      {message.content}
+                    </Text>
+                  </View>
+                ))}
+                {chatLoading && (
+                  <Text style={styles.chatWaiting}>Assistant is replying…</Text>
+                )}
+              </ScrollView>
+
+              <View style={styles.chatComposer}>
+                <TextInput
+                  style={styles.chatInput}
+                  value={chatInput}
+                  onChangeText={setChatInput}
+                  placeholder="Type your question"
+                  multiline
+                  maxLength={2000}
+                  editable={!chatLoading}
+                />
+                <Pressable
+                  style={styles.chatSendButton}
+                  onPress={sendChatMessage}
+                  disabled={chatLoading || !chatInput.trim()}
+                >
+                  <Text style={styles.primaryButtonText}>Send</Text>
+                </Pressable>
+              </View>
+            </View>
           )}
 
           {step === 'catalog' && (
@@ -1101,6 +1218,66 @@ moduleGrid: {
   justifyContent: 'space-between',
   marginTop: 8,
 },
+chatHistory: {
+  height: 360,
+  marginTop: 12,
+  borderWidth: 1,
+  borderColor: '#D9E2EC',
+  borderRadius: 12,
+},
+chatHistoryContent: {
+  padding: 12,
+},
+chatBubble: {
+  maxWidth: '88%',
+  padding: 11,
+  borderRadius: 12,
+  marginBottom: 10,
+},
+userChatBubble: {
+  alignSelf: 'flex-end',
+  backgroundColor: '#0B2545',
+},
+assistantChatBubble: {
+  alignSelf: 'flex-start',
+  backgroundColor: '#EDF1F5',
+},
+chatMessageText: {
+  color: '#102A43',
+  fontSize: 15,
+},
+userChatMessageText: {
+  color: '#FFFFFF',
+},
+chatWaiting: {
+  color: '#68788A',
+  marginBottom: 8,
+},
+chatComposer: {
+  flexDirection: 'row',
+  alignItems: 'flex-end',
+  marginTop: 10,
+},
+chatInput: {
+  flex: 1,
+  minHeight: 48,
+  maxHeight: 110,
+  borderWidth: 1,
+  borderColor: '#D9E2EC',
+  borderRadius: 12,
+  paddingHorizontal: 12,
+  paddingVertical: 10,
+  color: '#102A43',
+},
+chatSendButton: {
+  minHeight: 48,
+  paddingHorizontal: 16,
+  marginLeft: 8,
+  borderRadius: 12,
+  backgroundColor: '#0B2545',
+  alignItems: 'center',
+  justifyContent: 'center',
+},
 moduleButton1: {
   width: '48%',
   aspectRatio: 1,
@@ -1136,6 +1313,16 @@ moduleButton4: {
   aspectRatio: 1,
   backgroundColor: '#d31c50',
   borderRadius: 20,
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 12,
+  marginBottom: 12,
+},
+moduleButton6: {
+  width: '100%',
+  minHeight: 54,
+  backgroundColor: '#6B4EFF',
+  borderRadius: 16,
   alignItems: 'center',
   justifyContent: 'center',
   padding: 12,

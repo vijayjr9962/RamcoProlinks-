@@ -29,6 +29,76 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/chat', async (req, res) => {
+  const { messages } = req.body ?? {};
+
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ message: 'Send a chat message first.' });
+  }
+
+  const safeMessages = messages.slice(-12);
+  const isValid = safeMessages.every(
+    (item) =>
+      item &&
+      ['user', 'assistant'].includes(item.role) &&
+      typeof item.content === 'string' &&
+      item.content.trim().length > 0 &&
+      item.content.length <= 2000
+  );
+
+  if (!isValid) {
+    return res.status(400).json({ message: 'One of the chat messages is invalid.' });
+  }
+
+  if (!process.env.OPENAI_API_KEY) {
+    return res.status(503).json({
+      message: 'The AI assistant is not set up on the server yet.',
+    });
+  }
+
+  try {
+    const aiResponse = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
+        instructions:
+          'You are the Ramco Prolinks in-app assistant. Be friendly and use simple words. Help with using the app and general questions about Ramco products only when you have reliable information. Never invent prices, product specifications, offers, or account details. If you do not know, say so clearly.',
+        input: safeMessages.map((item) => ({
+          role: item.role,
+          content: item.content.trim(),
+        })),
+        max_output_tokens: 400,
+      }),
+    });
+
+    const data = await aiResponse.json();
+    if (!aiResponse.ok) {
+      console.error('OpenAI chat request failed with status:', aiResponse.status);
+      return res.status(502).json({ message: 'The AI assistant could not reply.' });
+    }
+
+    const reply = (data.output ?? [])
+      .flatMap((entry) => entry.content ?? [])
+      .filter((entry) => entry.type === 'output_text')
+      .map((entry) => entry.text)
+      .join('\n')
+      .trim();
+
+    if (!reply) {
+      return res.status(502).json({ message: 'The AI returned an empty reply.' });
+    }
+
+    return res.json({ reply });
+  } catch (error) {
+    console.error('Could not contact the AI service:', error.message);
+    return res.status(502).json({ message: 'Could not contact the AI assistant.' });
+  }
+});
+
 app.post('/api/device-push-tokens', async (req, res) => {
   const { phone, expoPushToken } = req.body ?? {};
 
