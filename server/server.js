@@ -36,7 +36,7 @@ app.get('/api/chat/history', async (req, res) => {
   }
 
   try {
-    const [messages] = await pool.execute(
+    const [rows] = await pool.execute(
       `SELECT role, message AS content
        FROM (
         SELECT COUNT(*) AS used
@@ -54,7 +54,6 @@ app.get('/api/chat/history', async (req, res) => {
   { role: 'user', content: row.question },
   { role: 'assistant', content: row.answer },
 ]);
-
 
     return res.json({ messages });
   } catch (error) {
