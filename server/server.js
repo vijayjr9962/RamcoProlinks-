@@ -39,15 +39,23 @@ app.get('/api/chat/history', async (req, res) => {
     const [messages] = await pool.execute(
       `SELECT role, message AS content
        FROM (
-         SELECT id, role, message
-         FROM chat_messages
-         WHERE phone_number = ?
+        SELECT COUNT(*) AS used
+        FROM chat_conversations
+        WHERE phone_number = ?
+        AND created_at >= [the existing midnight time calculation]
          ORDER BY id DESC
          LIMIT 100
        ) AS recent_messages
        ORDER BY id ASC`,
       [phone]
     );
+
+    const messages = rows.reverse().flatMap((row) => [
+  { role: 'user', content: row.question },
+  { role: 'assistant', content: row.answer },
+]);
+
+
     return res.json({ messages });
   } catch (error) {
     console.error('Could not load chat history:', error.message);
@@ -91,20 +99,19 @@ app.post('/api/chat', async (req, res) => {
 
   try {
     const [usageRows] = await pool.execute(
-      `SELECT COUNT(*) AS used
-       FROM chat_messages
-       WHERE phone_number = ?
-         AND role = 'user'
-         AND created_at >= CONVERT_TZ(
-           CONCAT(
-             DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+05:30')),
-             ' 00:00:00'
-           ),
-           '+05:30',
-           '+00:00'
-         )`,
-      [phone]
-    );
+  `SELECT COUNT(*) AS used
+   FROM chat_conversations
+   WHERE phone_number = ?
+     AND created_at >= CONVERT_TZ(
+       CONCAT(
+         DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+05:30')),
+         ' 00:00:00'
+       ),
+       '+05:30',
+       '+00:00'
+     )`,
+  [phone]
+);
     const usedToday = Number(usageRows[0]?.used ?? 0);
     if (usedToday >= dailyLimit) {
       return res.status(429).json({
@@ -163,11 +170,11 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ message: 'Send a user message first.' });
     }
 
-    await pool.execute(
-      `INSERT INTO chat_messages (phone_number, role, message)
-       VALUES (?, 'user', ?), (?, 'assistant', ?)`,
-      [phone, lastUserMessage.content.trim(), phone, reply]
-    );
+   await pool.execute(
+  `INSERT INTO chat_conversations (phone_number, question, answer)
+   VALUES (?, ?, ?)`,
+  [phone, lastUserMessage.content.trim(), reply]
+);
 
     return res.json({ reply });
   } catch (error) {
