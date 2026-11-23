@@ -87,7 +87,31 @@ app.post('/api/chat', async (req, res) => {
     });
   }
 
+  const dailyLimit = Math.max(1, Number(process.env.CHAT_DAILY_LIMIT) || 20);
+
   try {
+    const [usageRows] = await pool.execute(
+      `SELECT COUNT(*) AS used
+       FROM chat_messages
+       WHERE phone_number = ?
+         AND role = 'user'
+         AND created_at >= CONVERT_TZ(
+           CONCAT(
+             DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+05:30')),
+             ' 00:00:00'
+           ),
+           '+05:30',
+           '+00:00'
+         )`,
+      [phone]
+    );
+    const usedToday = Number(usageRows[0]?.used ?? 0);
+    if (usedToday >= dailyLimit) {
+      return res.status(429).json({
+        message: `You have reached your limit of ${dailyLimit} questions for today. Please try again after midnight.`,
+      });
+    }
+
     const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const aiResponse = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -100,7 +124,7 @@ app.post('/api/chat', async (req, res) => {
       body: JSON.stringify({
         systemInstruction: {
           parts: [{
-            text: 'You are the Ramco Prolinks in-app assistant. Be friendly and use simple words. Help with using the app and general questions about Ramco products only when you have reliable information. Never invent prices, product specifications, offers, or account details. If you do not know, say so clearly.',
+            text: 'You are the Ramco Prolinks in-app assistant. Answer only questions directly related to these app modules: (1) scanning QR codes, (2) browsing the product catalog, (3) opening or downloading product PDFs, and (4) coupon redemption. You may explain how to use these modules and help troubleshoot them. If a question is not about one of these four modules, politely say you can only help with those modules. Use simple words. Do not invent product information, prices, coupon rules, or account details. If you do not know an answer about a module, say so clearly.',
           }],
         },
         contents: safeMessages.map((item) => ({
