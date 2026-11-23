@@ -29,8 +29,39 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/chat/history', async (req, res) => {
+  const phone = String(req.query.phone ?? '');
+  if (!/^\d{10}$/.test(phone)) {
+    return res.status(400).json({ message: 'A valid phone number is required.' });
+  }
+
+  try {
+    const [messages] = await pool.execute(
+      `SELECT role, message AS content
+       FROM (
+         SELECT id, role, message
+         FROM chat_messages
+         WHERE phone_number = ?
+         ORDER BY id DESC
+         LIMIT 100
+       ) AS recent_messages
+       ORDER BY id ASC`,
+      [phone]
+    );
+    return res.json({ messages });
+  } catch (error) {
+    console.error('Could not load chat history:', error.message);
+    return res.status(500).json({ message: 'Could not load chat history.' });
+  }
+});
+
 app.post('/api/chat', async (req, res) => {
   const { messages } = req.body ?? {};
+  const phone = String(req.body?.phone ?? '');
+
+  if (!/^\d{10}$/.test(phone)) {
+    return res.status(400).json({ message: 'A valid phone number is required.' });
+  }
 
   if (!Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ message: 'Send a chat message first.' });
@@ -100,6 +131,19 @@ app.post('/api/chat', async (req, res) => {
     if (!reply) {
       return res.status(502).json({ message: 'The AI returned an empty reply.' });
     }
+
+    const lastUserMessage = [...safeMessages]
+      .reverse()
+      .find((item) => item.role === 'user');
+    if (!lastUserMessage) {
+      return res.status(400).json({ message: 'Send a user message first.' });
+    }
+
+    await pool.execute(
+      `INSERT INTO chat_messages (phone_number, role, message)
+       VALUES (?, 'user', ?), (?, 'assistant', ?)`,
+      [phone, lastUserMessage.content.trim(), phone, reply]
+    );
 
     return res.json({ reply });
   } catch (error) {

@@ -111,6 +111,7 @@ export default function HomeScreen() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [popupNotification, setPopupNotification] =
   useState<NotificationItem | null>(null);
+  const [activePhone, setActivePhone] = useState('');
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
@@ -119,6 +120,37 @@ export default function HomeScreen() {
   ]);
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
+
+  useEffect(() => {
+    if (step !== 'chat' || !activePhone) return;
+    let isActive = true;
+
+    const loadChatHistory = async () => {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/chat/history?phone=${encodeURIComponent(activePhone)}`
+        );
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.message || 'Could not load chat history.');
+        }
+        if (isActive) {
+          setChatMessages(
+            result.messages.length > 0
+              ? result.messages
+              : [{ role: 'assistant', content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?' }]
+          );
+        }
+      } catch (error) {
+        console.log('Could not load this user’s chat history:', error);
+      }
+    };
+
+    loadChatHistory();
+    return () => {
+      isActive = false;
+    };
+  }, [step, activePhone]);
 
   useEffect(() => {
   let isActive = true;
@@ -254,7 +286,7 @@ await registerDevicePushToken(phone);
       Alert.alert(
         'Registration successful',
         'Your details have been saved.',
-        [{ text: 'Continue', onPress: () => openHomeWithNotifications() }]
+        [{ text: 'Continue', onPress: () => openHomeWithNotifications(phone) }]
       );
     } catch (error) {
       Alert.alert(
@@ -324,7 +356,7 @@ await registerDevicePushToken(phone);
   await registerDevicePushToken(loginPhone);
 
   Alert.alert('Login successful', 'Welcome back.', [
-    { text: 'Continue', onPress: () => openHomeWithNotifications() },
+    { text: 'Continue', onPress: () => openHomeWithNotifications(loginPhone) },
   ]);
 }
 
@@ -337,6 +369,10 @@ await registerDevicePushToken(phone);
     setOtp('');
     setShowCategories(false);
     setScannedData(null);
+    setActivePhone('');
+    setChatMessages([
+      { role: 'assistant', content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?' },
+    ]);
     setStep('login');
   }
 
@@ -394,7 +430,8 @@ async function openDatabasePdf() {
   }
 }
 
-async function openHomeWithNotifications() {
+async function openHomeWithNotifications(phoneNumber: string) {
+  setActivePhone(phoneNumber);
   setStep('home');
 
   try {
@@ -479,7 +516,10 @@ async function registerDevicePushToken(phoneNumber: string) {
       const response = await fetch(`${API_BASE_URL}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: nextMessages.slice(-12) }),
+        body: JSON.stringify({
+          phone: activePhone,
+          messages: nextMessages.slice(-12),
+        }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -907,6 +947,7 @@ async function registerDevicePushToken(phoneNumber: string) {
                 style={styles.chatHistory}
                 contentContainerStyle={styles.chatHistoryContent}
                 keyboardShouldPersistTaps="handled"
+                nestedScrollEnabled
               >
                 {chatMessages.map((message, index) => (
                   <View
