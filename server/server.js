@@ -55,6 +55,8 @@ app.get('/api/chat/history', async (req, res) => {
   { role: 'assistant', content: row.answer },
 ]);
 
+  
+
     return res.json({ messages });
   } catch (error) {
     console.error('Could not load chat history:', error.message);
@@ -114,7 +116,7 @@ app.post('/api/chat', async (req, res) => {
     const usedToday = Number(usageRows[0]?.used ?? 0);
     if (usedToday >= dailyLimit) {
       return res.status(429).json({
-        message: `You have reached your limit of ${dailyLimit} questions for today. Please try again after midnight.`,
+        message: `You have reached your limit of ${dailyLimit} questions for today.`,
       });
     }
 
