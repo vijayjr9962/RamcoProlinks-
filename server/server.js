@@ -50,41 +50,50 @@ app.post('/api/chat', async (req, res) => {
     return res.status(400).json({ message: 'One of the chat messages is invalid.' });
   }
 
-  if (!process.env.OPENAI_API_KEY) {
+  if (!process.env.GEMINI_API_KEY) {
     return res.status(503).json({
-      message: 'The AI assistant is not set up on the server yet.',
+      message: 'The Gemini assistant is not set up on the server yet.',
     });
   }
 
   try {
-    const aiResponse = await fetch('https://api.openai.com/v1/responses', {
+    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
+    const aiResponse = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        'x-goog-api-key': process.env.GEMINI_API_KEY,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-        instructions:
-          'You are the Ramco Prolinks in-app assistant. Be friendly and use simple words. Help with using the app and general questions about Ramco products only when you have reliable information. Never invent prices, product specifications, offers, or account details. If you do not know, say so clearly.',
-        input: safeMessages.map((item) => ({
-          role: item.role,
-          content: item.content.trim(),
+        systemInstruction: {
+          parts: [{
+            text: 'You are the Ramco Prolinks in-app assistant. Be friendly and use simple words. Help with using the app and general questions about Ramco products only when you have reliable information. Never invent prices, product specifications, offers, or account details. If you do not know, say so clearly.',
+          }],
+        },
+        contents: safeMessages.map((item) => ({
+          role: item.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: item.content.trim() }],
         })),
-        max_output_tokens: 400,
+        generationConfig: { maxOutputTokens: 400 },
       }),
-    });
+      }
+    );
 
     const data = await aiResponse.json();
     if (!aiResponse.ok) {
-      console.error('OpenAI chat request failed with status:', aiResponse.status);
+      console.error(
+        'Gemini chat request failed:',
+        aiResponse.status,
+        data.error?.message || 'No error details returned.'
+      );
       return res.status(502).json({ message: 'The AI assistant could not reply.' });
     }
 
-    const reply = (data.output ?? [])
-      .flatMap((entry) => entry.content ?? [])
-      .filter((entry) => entry.type === 'output_text')
-      .map((entry) => entry.text)
+    const reply = (data.candidates?.[0]?.content?.parts ?? [])
+      .filter((part) => typeof part.text === 'string')
+      .map((part) => part.text)
       .join('\n')
       .trim();
 
@@ -94,7 +103,7 @@ app.post('/api/chat', async (req, res) => {
 
     return res.json({ reply });
   } catch (error) {
-    console.error('Could not contact the AI service:', error.message);
+    console.error('Could not contact Gemini:', error.message);
     return res.status(502).json({ message: 'Could not contact the AI assistant.' });
   }
 });
