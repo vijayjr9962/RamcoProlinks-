@@ -22,6 +22,8 @@ import { WebView } from 'react-native-webview';
 import * as Sharing from 'expo-sharing';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
+import auth from '@react-native-firebase/auth';
+import type { FirebaseAuthTypes } from '@react-native-firebase/auth';
 
 type Step =
   | 'login'
@@ -87,6 +89,8 @@ type NotificationItem = {
   image_url: string | null;
 };
 
+type ChatLanguage = 'English' | 'Tamil' | 'Hindi';  
+
 type ChatMessage = {
   role: 'user' | 'assistant';
   content: string;
@@ -120,32 +124,58 @@ export default function HomeScreen() {
   ]);
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
+  const [chatLanguage, setChatLanguage] = useState<ChatLanguage | null>(null);
+  const [registrationConfirmation, setRegistrationConfirmation] =
+  useState<FirebaseAuthTypes.ConfirmationResult | null>(null);
+  const [loginConfirmation, setLoginConfirmation] =
+  useState<FirebaseAuthTypes.ConfirmationResult | null>(null);
+
 
   useEffect(() => {
     if (step !== 'chat' || !activePhone) return;
     let isActive = true;
 
-    const loadChatHistory = async () => {
-      try {
-        const response = await fetch(
-          `${API_BASE_URL}/api/chat/history?phone=${encodeURIComponent(activePhone)}`
-        );
-        const result = await response.json();
-        if (!response.ok) {
-          throw new Error(result.message || 'Could not load chat history.');
-        }
-        if (isActive) {
-          setChatMessages(
-            result.messages.length > 0
-              ? result.messages
-              : [{ role: 'assistant', content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?' }]
-          );
-        }
-      } catch (error) {
-        console.log('Could not load this user’s chat history:', error);
-      }
-    };
 
+    const loadChatHistory = async () => {
+  try {
+    const firebaseUser = auth().currentUser;
+
+    if (!firebaseUser) {
+      throw new Error('Please sign in again.');
+    }
+
+    const idToken = await firebaseUser.getIdToken();
+
+    const response = await fetch(`${API_BASE_URL}/api/chat/history`, {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.message || 'Could not load chat history.');
+    }
+
+    if (isActive) {
+      setChatMessages(
+        Array.isArray(result.messages) && result.messages.length > 0
+          ? result.messages
+          : [
+              {
+                role: 'assistant',
+                content:
+                  'Hello! I am the Ramco Prolinks assistant. How can I help you?',
+              },
+            ]
+      );
+    }
+  } catch (error) {
+    console.log('Could not load this user’s chat history:', error);
+  }
+};
+    
     loadChatHistory();
     return () => {
       isActive = false;
@@ -220,8 +250,10 @@ export default function HomeScreen() {
         return;
       }
 
-      setOtp('');
-      setStep('otp');
+      const confirmation = await auth().signInWithPhoneNumber(`+91${phone}`);
+setRegistrationConfirmation(confirmation);
+setOtp('');
+setStep('otp');
     } catch (error) {
       Alert.alert(
         'Phone check failed',
@@ -257,46 +289,61 @@ export default function HomeScreen() {
   }
 }
   async function verifyRegistrationOtp() {
-    if (otp !== TEST_OTP) {
-      Alert.alert('Invalid OTP', `For testing, enter ${TEST_OTP}.`);
-      return;
-    }
+  if (!registrationConfirmation) {
+    Alert.alert('Code not sent', 'Go back and request a new code.');
+    return;
+  }
 
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/registrations`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim(),
-          phone,
-          category,
-          pincode,
-        }),
-      });
+  try {
+    // Firebase checks the code the user entered.
+    await registrationConfirmation.confirm(otp);
 
-      const result = await response.json();
+    const firebaseUser = auth().currentUser;
 
-      if (!response.ok) {
-  throw new Error(
-    result.message || 'Could not save your registration.'
-  );
+if (!firebaseUser) {
+  throw new Error('Firebase sign-in did not complete. Please try again.');
 }
 
-await registerDevicePushToken(phone);
-      Alert.alert(
-        'Registration successful',
-        'Your details have been saved.',
-        [{ text: 'Continue', onPress: () => openHomeWithNotifications(phone) }]
-      );
-    } catch (error) {
-      Alert.alert(
-        'Registration failed',
-        error instanceof Error
-          ? error.message
-          : 'Could not connect to the server.'
-      );
+const idToken = await firebaseUser.getIdToken();
+
+    const response = await fetch(`${API_BASE_URL}/api/registrations`, {
+      method: 'POST',
+      headers: {
+      'Content-Type': 'application/json',
+       Authorization: `Bearer ${idToken}`,
+        },
+      body: JSON.stringify({
+        name: name.trim(),
+        phone,
+        category,
+        pincode,
+      }),
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.message || 'Could not save your registration.');
     }
+
+    await registerDevicePushToken(phone);
+
+    Alert.alert(
+      'Registration successful',
+      'Your details have been saved.',
+      [{ text: 'Continue', onPress: () => openHomeWithNotifications(phone) }]
+    );
+  } catch (error) {
+    Alert.alert(
+      'Registration failed',
+      error instanceof Error
+        ? error.message
+        : 'Could not verify the code or save your registration.'
+    );
   }
+}
+
+
 
   async function submitExistingLogin() {
     if (!/^\d{10}$/.test(loginPhone)) {
@@ -335,8 +382,10 @@ await registerDevicePushToken(phone);
         return;
       }
 
-      setOtp('');
-      setStep('registered-otp');
+      const confirmation = await auth().signInWithPhoneNumber(`+91${loginPhone}`);
+setLoginConfirmation(confirmation);
+setOtp('');
+setStep('registered-otp');
     } catch (error) {
       Alert.alert(
         'Login failed',
@@ -347,20 +396,40 @@ await registerDevicePushToken(phone);
     }
   }
 
-  async function verifyExistingLoginOtp() {
-  if (otp !== TEST_OTP) {
-    Alert.alert('Invalid OTP', `For testing, enter ${TEST_OTP}.`);
+ async function verifyExistingLoginOtp() {
+  if (!loginConfirmation) {
+    Alert.alert('Code not sent', 'Go back and request a new code.');
     return;
   }
 
-  await registerDevicePushToken(loginPhone);
+  try {
+    await loginConfirmation.confirm(otp);
+    await registerDevicePushToken(loginPhone);
 
-  Alert.alert('Login successful', 'Welcome back.', [
-    { text: 'Continue', onPress: () => openHomeWithNotifications(loginPhone) },
-  ]);
+    Alert.alert('Login successful', 'Welcome back.', [
+      {
+        text: 'Continue',
+        onPress: () => openHomeWithNotifications(loginPhone),
+      },
+    ]);
+  } catch (error) {
+    Alert.alert(
+      'Login failed',
+      error instanceof Error
+        ? error.message
+        : 'Could not verify the code. Please try again.'
+    );
+  }
 }
 
-  function logOut() {
+
+
+  async function logOut() {
+  try {
+    await auth().signOut();
+  } catch (error) {
+    console.log('Firebase sign-out failed:', error);
+  
     setName('');
     setPhone('');
     setPincode('');
@@ -373,8 +442,10 @@ await registerDevicePushToken(phone);
     setChatMessages([
       { role: 'assistant', content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?' },
     ]);
+    setRegistrationConfirmation(null);
+    setLoginConfirmation(null);
     setStep('login');
-  }
+  }};
 
   function handleQrScanned(data: string) {
     if (scannedData) return;
@@ -513,12 +584,21 @@ async function registerDevicePushToken(phoneNumber: string) {
     setChatLoading(true);
 
     try {
+      const firebaseUser = auth().currentUser;
+
+      if (!firebaseUser) {
+      throw new Error('Please sign in again.');
+      }
+
+const idToken = await firebaseUser.getIdToken();
       const response = await fetch(`${API_BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+  'Content-Type': 'application/json',
+  Authorization: `Bearer ${idToken}`,
+},
         body: JSON.stringify({
-          phone: activePhone,
-          messages: nextMessages.slice(-12),
+              messages: nextMessages.slice(-12),
         }),
       });
       const result = await response.json();
@@ -942,6 +1022,26 @@ async function registerDevicePushToken(phoneNumber: string) {
               <Text style={styles.description}>
                 Ask a question about Ramco Prolinks.
               </Text>
+            
+            {!chatLanguage ? (
+  <View>
+    <Text>Welcome! Which language would you like to use?</Text>
+
+    {(['English', 'Tamil', 'Hindi'] as ChatLanguage[]).map((language) => (
+      <Pressable
+        key={language}
+        style={styles.primaryButton}
+        onPress={() => setChatLanguage(language)}
+      >
+        <Text style={styles.primaryButtonText}>{language}</Text>
+      </Pressable>
+    ))}
+  </View>
+) : (
+  <>
+    {/* Put the existing chat-history ScrollView and message box here */}
+  </>
+)}
 
               <ScrollView
                 style={styles.chatHistory}

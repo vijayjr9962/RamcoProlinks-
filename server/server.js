@@ -1,10 +1,45 @@
 require('dotenv').config();
 
+const firebaseKeyEncoded = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
+
+if (firebaseKeyEncoded && admin.apps.length === 0) {
+  const serviceAccount = JSON.parse(
+    Buffer.from(firebaseKeyEncoded, 'base64').toString('utf8')
+  );
+
+  admin.initializeApp({
+    credential: admin.credential.cert(serviceAccount),
+  });
+
+  console.log('Firebase Admin initialized');
+}
+
+async function requireFirebaseAuth(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'Please sign in first.' });
+  }
+
+  const idToken = authHeader.slice('Bearer '.length);
+
+  try {
+    req.firebaseUser = await admin.auth().verifyIdToken(idToken);
+    next();
+  } catch (error) {
+    console.error('Firebase token verification failed:', error.message);
+    return res.status(401).json({
+      message: 'Your sign-in is invalid or expired. Please sign in again.',
+    });
+  }
+}
+
 const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
-
+const admin = require('firebase-admin');
 const app = express();
+const jwt = require('jsonwebtoken');
 
 app.use(cors()); // Development only
 app.use(express.json());
@@ -29,33 +64,31 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/chat/history', async (req, res) => {
-  const phone = String(req.query.phone ?? '');
-  if (!/^\d{10}$/.test(phone)) {
-    return res.status(400).json({ message: 'A valid phone number is required.' });
+app.get('/api/chat/history', requireFirebaseAuth, async (req, res) => {
+  const verifiedPhone = req.firebaseUser.phone_number;
+
+  if (typeof verifiedPhone !== 'string' || !/^\+91\d{10}$/.test(verifiedPhone)) {
+    return res.status(403).json({
+      message: 'Sign in with a verified Indian phone number to see your chat history.',
+    });
   }
+
+  const phone = verifiedPhone.slice(3);
 
   try {
     const [rows] = await pool.execute(
-      `SELECT role, message AS content
-       FROM (
-        SELECT COUNT(*) AS used
-        FROM chat_conversations
-        WHERE phone_number = ?
-        AND created_at >= [the existing midnight time calculation]
-         ORDER BY id DESC
-         LIMIT 100
-       ) AS recent_messages
-       ORDER BY id ASC`,
+      `SELECT question, answer
+       FROM chat_conversations
+       WHERE phone_number = ?
+       ORDER BY id DESC
+       LIMIT 100`,
       [phone]
     );
 
     const messages = rows.reverse().flatMap((row) => [
-  { role: 'user', content: row.question },
-  { role: 'assistant', content: row.answer },
-]);
-
-  
+      { role: 'user', content: row.question },
+      { role: 'assistant', content: row.answer },
+    ]);
 
     return res.json({ messages });
   } catch (error) {
@@ -64,13 +97,19 @@ app.get('/api/chat/history', async (req, res) => {
   }
 });
 
-app.post('/api/chat', async (req, res) => {
-  const { messages } = req.body ?? {};
-  const phone = String(req.body?.phone ?? '');
+app.post('/api/chat', requireFirebaseAuth, async (req, res) => {  const { messages } = req.body ?? {};
+const firebasePhone = req.firebaseUser.phone_number;
 
-  if (!/^\d{10}$/.test(phone)) {
-    return res.status(400).json({ message: 'A valid phone number is required.' });
-  }
+if (
+  typeof firebasePhone !== 'string' ||
+  !/^\+91\d{10}$/.test(firebasePhone)
+) {
+  return res.status(403).json({
+    message: 'A verified Indian phone number is required.',
+  });
+}
+
+const phone = firebasePhone.slice(3);
 
   if (!Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ message: 'Send a chat message first.' });
@@ -184,8 +223,7 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
-app.post('/api/device-push-tokens', async (req, res) => {
-  const { phone, expoPushToken } = req.body ?? {};
+app.post('/api/device-push-tokens', requireFirebaseAuth, async (req, res) => {  const { phone, expoPushToken } = req.body ?? {};
 
   if (
     typeof phone !== 'string' ||
@@ -195,6 +233,14 @@ app.post('/api/device-push-tokens', async (req, res) => {
   ) {
     return res.status(400).json({ message: 'Invalid phone or push token.' });
   }
+
+  const verifiedPhone = req.firebaseUser.phone_number;
+
+if (verifiedPhone !== `+91${phone}`) {
+  return res.status(403).json({
+    message: 'The verified phone number does not match.',
+  });
+}
 
   try {
     await pool.execute(
@@ -321,8 +367,19 @@ app.post('/api/registrations/check-phone', async (req, res) => {
 });
 
 // Save registration after OTP verification
-app.post('/api/registrations', async (req, res) => {
-  const { name, phone, category, pincode } = req.body ?? {};
+app.post('/api/registrations', requireFirebaseAuth, async (req, res) => {  const { name, phone, category, pincode } = req.body ?? {};
+
+  const submittedPhone = String(req.body.phone || '').replace(/\D/g, '');
+const verifiedPhone = req.firebaseUser.phone_number;
+
+if (
+  submittedPhone.length !== 10 ||
+  verifiedPhone !== `+91${submittedPhone}`
+) {
+  return res.status(403).json({
+    message: 'The verified phone number must match the registration phone number.',
+  });
+}
 
   if (
     typeof name !== 'string' || !name.trim() ||
@@ -561,6 +618,20 @@ app.get('/api/notifications', async (_req, res) => {
     res.status(500).json({ message: 'Could not load notifications.' });
   }
 });
+
+function requireLogin(req, res, next) {
+  const authorization = req.get('Authorization') || '';
+  const token = authorization.startsWith('Bearer ')
+    ? authorization.slice(7)
+    : '';
+
+  try {
+    req.user = jwt.verify(token, process.env.JWT_SECRET);
+    next();
+  } catch {
+    return res.status(401).json({ message: 'Please log in again.' });
+  }
+}
 
 const port = Number(process.env.PORT) || 3000;
 
