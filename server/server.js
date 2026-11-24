@@ -115,7 +115,9 @@ Understand typos, informal grammar, English, Tamil, Hindi, and mixed-language qu
 Use earlier messages only to understand references in the latest question.
 Choose exactly one label:
 - total_sales: asks for the overall sales amount across the entire dataset, without filters.
-- other_sales:- last_two_months: asks for sales in the previous two completed calendar months. Examples: "show last two month sales", "last 2 mnth sale", "past two months sales".
+- other_sales:
+- last_month: asks for sales in the single previous completed calendar month. Examples: "our last month sales", "last mnth sale", "how much did we sell last month?".
+- last_two_months: asks for sales in the previous two completed calendar months. Examples: "show last two month sales", "last 2 mnth sale", "past two months sales".
 - latest_two_data_months: explicitly asks for the latest two months available in the dataset, even if the data is historical.
 - other_sales: asks for any other sales breakdown, filter, comparison, or calculation.
 Example: "wat is our totl sale" means total_sales.
@@ -147,6 +149,7 @@ Return only the label. Do not answer the question.`,
 
   const allowed = [
   'total_sales',
+  'last_month',
   'last_two_months',
   'latest_two_data_months',
   'other_sales',
@@ -238,8 +241,7 @@ if (intent === 'clarify') {
   });
 }
 
-if (['total_sales', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
-
+if (['total_sales', 'last_month', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
 if (intent === 'other_sales') {
   return res.json({
     reply: 'I can currently calculate overall sales. This breakdown is not available yet.',
@@ -289,8 +291,9 @@ if (intent === 'total_sales') {
     const year = Number(parts.find((p) => p.type === 'year').value);
     const month = Number(parts.find((p) => p.type === 'month').value);
 
-    const months = [2, 1].map((offset) => {
-      const date = new Date(Date.UTC(year, month - 1 - offset, 1));
+const offsets = intent === 'last_month' ? [1] : [2, 1];
+const months = offsets.map((offset) => { 
+       const date = new Date(Date.UTC(year, month - 1 - offset, 1));
       return [date.getUTCFullYear(), date.getUTCMonth() + 1];
     });
 
@@ -298,8 +301,9 @@ if (intent === 'total_sales') {
       SELECT YEAR_ID AS yr, MONTH_ID AS mo, ROUND(SUM(SALES), 2) AS total
       FROM kaggle_sales
       WHERE SALES IS NOT NULL
-        AND ((YEAR_ID = ? AND MONTH_ID = ?) OR (YEAR_ID = ? AND MONTH_ID = ?))
+AND (${months.map(() => '(YEAR_ID = ? AND MONTH_ID = ?)').join(' OR ')})
       GROUP BY YEAR_ID, MONTH_ID
+      
     `, months.flat());
 
     rows = months.map(([yr, mo]) =>
