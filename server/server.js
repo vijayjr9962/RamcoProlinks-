@@ -96,6 +96,71 @@ app.get('/api/chat/history', requireFirebaseAuth, async (req, res) => {
   }
 });
 
+async function classifyChatQuestion(messages) {
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': process.env.GEMINI_API_KEY,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{
+            text: `Classify the user's latest question for the Ramco Prolinks app.
+Understand typos, informal grammar, English, Tamil, Hindi, and mixed-language questions.
+Use earlier messages only to understand references in the latest question.
+Choose exactly one label:
+- total_sales: asks for the overall sales amount across the entire dataset, without filters.
+- other_sales:- last_two_months: asks for sales in the previous two completed calendar months. Examples: "show last two month sales", "last 2 mnth sale", "past two months sales".
+- latest_two_data_months: explicitly asks for the latest two months available in the dataset, even if the data is historical.
+- other_sales: asks for any other sales breakdown, filter, comparison, or calculation.
+Example: "wat is our totl sale" means total_sales.
+- app_help: asks about QR scanning, the product catalog, product PDFs, or coupon redemption.
+- clarify: the user's meaning is unclear even with the conversation.
+- unrelated: anything else.
+Examples: "wat is our totl sale" means total_sales. "last 2 mnth sale" means other_sales.
+Return only the label. Do not answer the question.`,
+          }],
+        },
+        contents: [{
+          role: 'user',
+          parts: [{ text: JSON.stringify(messages) }],
+        }],
+        generationConfig: { temperature: 0 },
+      }),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Gemini classification failed with status ${response.status}`);
+  }
+
+  const data = await response.json();
+  const label = data.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text || '')
+    .join('')
+    .trim();
+
+  const allowed = [
+  'total_sales',
+  'last_two_months',
+  'latest_two_data_months',
+  'other_sales',
+  'app_help',
+  'clarify',
+  'unrelated',
+];
+  if (!allowed.includes(label)) {
+    throw new Error('Gemini returned an unrecognized question type.');
+  }
+
+  return label;
+}
+
 app.post('/api/chat', requireFirebaseAuth, async (req, res) => {  const { messages } = req.body ?? {};
 const firebasePhone = req.firebaseUser.phone_number;
 
@@ -161,39 +226,95 @@ const phone = firebasePhone.slice(3);
     const latestMessage = safeMessages[safeMessages.length - 1];
 const question = latestMessage.content.trim();
 
-const isTotalSalesQuestion =
-  latestMessage.role === 'user' &&
-  /^(?:(?:what (?:are|were|is|was)|show(?: me)?) (?:our |the )?)?total sales[?!.]*$/i.test(question);
+if (latestMessage.role !== 'user') {
+  return res.status(400).json({ message: 'Send a user question first.' });
+}
 
-if (isTotalSalesQuestion) {
-  // `phone` comes from the verified Firebase token earlier in this route.
-  const [allowedUsers] = await pool.execute(
-    `SELECT 1
-     FROM report_access
-     WHERE phone_number = ? AND can_view_reports = 1
-     LIMIT 1`,
-    [phone]
-  );
+const intent = await classifyChatQuestion(safeMessages);
 
-  if (allowedUsers.length === 0) {
-    return res.status(403).json({
-      message: 'Your account does not have access to sales reports.',
+if (intent === 'clarify') {
+  return res.json({
+    reply: 'Could you clarify what you want to know about the app or the sales data?',
+  });
+}
+
+if (['total_sales', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
+
+if (intent === 'other_sales') {
+  return res.json({
+    reply: 'I can currently calculate overall sales. This breakdown is not available yet.',
+  });
+}
+
+ let reply;
+
+const formatSales = (amount) =>
+  Number(amount).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+if (intent === 'total_sales') {
+  const [rows] = await pool.execute(`
+    SELECT COUNT(*) AS row_count, ROUND(SUM(SALES), 2) AS total
+    FROM kaggle_sales
+    WHERE SALES IS NOT NULL
+  `);
+
+  const { row_count, total } = rows[0];
+  reply = total == null
+    ? 'There are no recorded sales amounts.'
+    : `Total sales across all order statuses are ${formatSales(total)} across ${row_count} rows.`;
+} else {
+  let rows;
+
+  if (intent === 'latest_two_data_months') {
+    [rows] = await pool.execute(`
+      SELECT YEAR_ID AS yr, MONTH_ID AS mo, ROUND(SUM(SALES), 2) AS total
+      FROM kaggle_sales
+      WHERE SALES IS NOT NULL
+        AND YEAR_ID IS NOT NULL
+        AND MONTH_ID BETWEEN 1 AND 12
+      GROUP BY YEAR_ID, MONTH_ID
+      ORDER BY YEAR_ID DESC, MONTH_ID DESC
+      LIMIT 2
+    `);
+    rows.reverse();
+  } else {
+    // Use India's calendar and exclude the current, incomplete month.
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata', year: 'numeric', month: 'numeric',
+    }).formatToParts(new Date());
+
+    const year = Number(parts.find((p) => p.type === 'year').value);
+    const month = Number(parts.find((p) => p.type === 'month').value);
+
+    const months = [2, 1].map((offset) => {
+      const date = new Date(Date.UTC(year, month - 1 - offset, 1));
+      return [date.getUTCFullYear(), date.getUTCMonth() + 1];
     });
+
+    const [found] = await pool.execute(`
+      SELECT YEAR_ID AS yr, MONTH_ID AS mo, ROUND(SUM(SALES), 2) AS total
+      FROM kaggle_sales
+      WHERE SALES IS NOT NULL
+        AND ((YEAR_ID = ? AND MONTH_ID = ?) OR (YEAR_ID = ? AND MONTH_ID = ?))
+      GROUP BY YEAR_ID, MONTH_ID
+    `, months.flat());
+
+    rows = months.map(([yr, mo]) =>
+      found.find((row) => Number(row.yr) === yr && Number(row.mo) === mo)
+      ?? { yr, mo, total: null }
+    );
   }
 
-  const [reportRows] = await pool.execute(
-    `SELECT COUNT(*) AS rows_with_sales, ROUND(SUM(SALES), 2) AS total_sales
-     FROM kaggle_sales
-     WHERE SALES IS NOT NULL`
-  );
-
-  const { rows_with_sales, total_sales } = reportRows[0];
-  const reply = total_sales == null
-    ? 'There are no recorded sales amounts yet.'
-    : `Total sales across all order statuses are ${Number(total_sales).toLocaleString(
-        'en-IN',
-        { minimumFractionDigits: 2, maximumFractionDigits: 2 }
-      )}, based on ${rows_with_sales} rows.`;
+  reply = rows.length
+    ? rows.map(({ yr, mo, total }) => {
+        const label = `${yr}-${String(mo).padStart(2, '0')}`;
+        return `${label}: ${total == null ? 'No sales data recorded' : formatSales(total)}`;
+      }).join('\n')
+    : 'There are no recorded monthly sales amounts.';
+}
 
   await pool.execute(
     `INSERT INTO chat_conversations (phone_number, question, answer)
