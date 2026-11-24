@@ -1,18 +1,16 @@
 require('dotenv').config();
 
-const admin = require('firebase-admin');
+const { cert, getApps, initializeApp } = require('firebase-admin/app');
+const { getAuth } = require('firebase-admin/auth');
 
 const firebaseKeyEncoded = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
 
-if (firebaseKeyEncoded && admin.apps.length === 0) {
+if (firebaseKeyEncoded && getApps().length === 0) {
   const serviceAccount = JSON.parse(
     Buffer.from(firebaseKeyEncoded, 'base64').toString('utf8')
   );
 
-  admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount),
-  });
-
+  initializeApp({ credential: cert(serviceAccount) });
   console.log('Firebase Admin initialized');
 }
 
@@ -26,7 +24,7 @@ async function requireFirebaseAuth(req, res, next) {
   const idToken = authHeader.slice('Bearer '.length);
 
   try {
-    req.firebaseUser = await admin.auth().verifyIdToken(idToken);
+    req.firebaseUser = await getAuth().verifyIdToken(idToken);
     next();
   } catch (error) {
     console.error('Firebase token verification failed:', error.message);
