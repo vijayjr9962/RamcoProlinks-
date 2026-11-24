@@ -96,8 +96,8 @@ app.get('/api/chat/history', requireFirebaseAuth, async (req, res) => {
   }
 });
 
-async function querySalesSummary({ metric, groupBy, year, quarters }) {
-  const metrics = new Map([
+async function querySalesSummary({ metric, groupBy, year, quarters, country }) {
+    const metrics = new Map([
     ['sales_amount', 'ROUND(SUM(SALES), 2)'],
     ['units', 'SUM(QUANTITYORDERED)'],
     ['orders', 'COUNT(DISTINCT ORDERNUMBER)'],
@@ -117,12 +117,24 @@ async function querySalesSummary({ metric, groupBy, year, quarters }) {
     throw new Error('Unsupported sales calculation or grouping.');
   }
 
-  if (!Number.isInteger(year) || year < 1000 || year > 9999) {
-    throw new Error('A four-digit year is required.');
+    const conditions = ['1 = 1'];
+  const values = [];
+
+  if (year != null) {
+    if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+      throw new Error('Invalid report year.');
+    }
+    conditions.push('YEAR_ID = ?');
+    values.push(year);
   }
 
-  const conditions = ['YEAR_ID = ?'];
-  const values = [year];
+  if (country != null) {
+    if (typeof country !== 'string' || !country.trim() || country.length > 100) {
+      throw new Error('Invalid report country.');
+    }
+    conditions.push('LOWER(TRIM(COUNTRY)) = LOWER(?)');
+    values.push(country.trim());
+  }
 
   if (quarters !== undefined) {
     if (
@@ -174,7 +186,20 @@ For a supported summary, return:
 
 Supported metrics: sales_amount, units, orders.
 Supported groupBy values: quarter, month, country, product_line.
-A year is required. Use a year from earlier conversation only when clearly applicable.
+Year, country and quarters are optional filters. They can be combined.
+A named country is a filter. For a total for one country, use groupBy "country"
+and set country to that country's name. For a breakdown by quarter within one
+country, use groupBy "quarter" and set country to that country's name.
+
+"Show sales of France for Q4 of 2004" returns:
+{"metric":"sales_amount","groupBy":"country","country":"France","year":2004,"quarters":[4]}
+
+"Show sale os France" as a standalone question returns:
+{"metric":"sales_amount","groupBy":"country","country":"France"}
+
+For a follow-up, keep filters clearly referenced from the earlier question.
+If the user asks for "overall" after discussing France, keep France and remove
+the time filters. If they explicitly say "all countries", remove the country filter.
 The quarters field is optional. Omit it for a whole year.
 For example, "compare Q1 and Q4 sales in 2004" uses quarters [1,4].
 "sales by country in 2004" uses groupBy country and omits quarters.
@@ -229,7 +254,9 @@ Understand typos, informal grammar, English, Tamil, Hindi, and mixed-language qu
 Use earlier messages only to understand references in the latest question.
 Choose exactly one label:
 - total_sales: asks for the overall sales amount across the entire dataset, without filters.
-- other_sales:
+- other_sales: any sales question about a named country, year, quarter, product
+  line, or another breakdown outside the specific monthly reports. A follow-up
+  such as "overall sales" about a named country also belongs here.
 - last_two_months: show or compare sales for the previous two completed calendar months. Examples: "last two month?", "compar last two months sales data", "did sales go up last month compared to the month before?".
 - latest_two_data_months: show or compare sales for the latest two months with records in the dataset. Example: "compare the latest two months in my data".
 - other_sales: sales questions outside the supported reports. A comparison covered by either two-month label above belongs to that label.
@@ -358,6 +385,19 @@ if (intent === 'clarify') {
   });
 }
 
+  const [allowedUsers] = await pool.execute(
+    `SELECT 1 FROM report_access
+     WHERE phone_number = ? AND can_view_reports = 1
+     LIMIT 1`,
+    [phone]
+  );
+
+  if (allowedUsers.length === 0) {
+    return res.status(403).json({
+      message: 'Your account does not have access to sales reports.',
+    });
+  }
+
 if (['total_sales', 'last_month', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
 if (intent === 'other_sales') {
   const plan = await planSalesSummary(safeMessages);
@@ -408,9 +448,15 @@ if (intent === 'other_sales') {
     }
   }
 
+    const scope = [
+    plan.country?.trim(),
+    plan.year ?? 'all years',
+    ...(plan.quarters ?? []).map((q) => `Q${q}`),
+  ].filter(Boolean).join(', ');
+
   const reply = lines.length
-    ? `${metricName} for ${plan.year}\n${lines.join('\n')}`
-    : `No matching data was recorded for ${plan.year}.`;
+    ? `${metricName} (${scope})\n${lines.join('\n')}`
+    : `No matching sales records for ${scope}.`;
 
   await pool.execute(
     `INSERT INTO chat_conversations (phone_number, question, answer)
