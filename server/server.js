@@ -96,12 +96,126 @@ app.get('/api/chat/history', requireFirebaseAuth, async (req, res) => {
   }
 });
 
+async function querySalesSummary({ metric, groupBy, year, quarters }) {
+  const metrics = new Map([
+    ['sales_amount', 'ROUND(SUM(SALES), 2)'],
+    ['units', 'SUM(QUANTITYORDERED)'],
+    ['orders', 'COUNT(DISTINCT ORDERNUMBER)'],
+  ]);
+
+  const groups = new Map([
+    ['quarter', 'QTR_ID'],
+    ['month', 'MONTH_ID'],
+    ['country', 'COUNTRY'],
+    ['product_line', 'PRODUCTLINE'],
+  ]);
+
+  const calculation = metrics.get(metric);
+  const groupColumn = groups.get(groupBy);
+
+  if (!calculation || !groupColumn) {
+    throw new Error('Unsupported sales calculation or grouping.');
+  }
+
+  if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+    throw new Error('A four-digit year is required.');
+  }
+
+  const conditions = ['YEAR_ID = ?'];
+  const values = [year];
+
+  if (quarters !== undefined) {
+    if (
+      !Array.isArray(quarters) ||
+      quarters.length < 1 ||
+      quarters.length > 4 ||
+      !quarters.every((q) => Number.isInteger(q) && q >= 1 && q <= 4)
+    ) {
+      throw new Error('Quarters must be numbers from 1 through 4.');
+    }
+
+    const placeholders = quarters.map(() => '?').join(', ');
+    conditions.push(`QTR_ID IN (${placeholders})`);
+    values.push(...quarters);
+  }
+
+  const [rows] = await pool.execute(
+    `SELECT ${groupColumn} AS group_value, ${calculation} AS result
+     FROM kaggle_sales
+     WHERE ${conditions.join(' AND ')}
+     GROUP BY ${groupColumn}
+     ORDER BY ${groupColumn}`,
+    values
+  );
+
+  return rows;
+}
+
+async function planSalesSummary(messages) {
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': process.env.GEMINI_API_KEY,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{
+            text: `Interpret the latest sales question using earlier messages for context.
+Understand misspellings, English, Tamil, Hindi and mixed-language questions.
+Return one JSON object.
+
+For a supported summary, return:
+{"metric":"sales_amount","groupBy":"quarter","year":2004,"quarters":[1,4]}
+
+Supported metrics: sales_amount, units, orders.
+Supported groupBy values: quarter, month, country, product_line.
+A year is required. Use a year from earlier conversation only when clearly applicable.
+The quarters field is optional. Omit it for a whole year.
+For example, "compare Q1 and Q4 sales in 2004" uses quarters [1,4].
+"sales by country in 2004" uses groupBy country and omits quarters.
+
+If the year or metric is unclear, return {"question":"a short clarification"}.
+If the request needs filters, rankings or calculations this summary cannot express,
+return {"question":"a short explanation of what is supported"}.
+Never silently drop a requested filter. Never return SQL or calculated figures.`,
+          }],
+        },
+        contents: [{
+          role: 'user',
+          parts: [{ text: JSON.stringify(messages) }],
+        }],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+        },
+      }),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Gemini sales planning failed (${response.status}).`);
+  }
+
+  const data = await response.json();
+  const text = (data.candidates?.[0]?.content?.parts ?? [])
+    .map((part) => part.text || '')
+    .join('');
+
+  return JSON.parse(text);
+}
+
 async function classifyChatQuestion(messages) {
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
+      
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -116,6 +230,9 @@ Use earlier messages only to understand references in the latest question.
 Choose exactly one label:
 - total_sales: asks for the overall sales amount across the entire dataset, without filters.
 - other_sales:
+- last_two_months: show or compare sales for the previous two completed calendar months. Examples: "last two month?", "compar last two months sales data", "did sales go up last month compared to the month before?".
+- latest_two_data_months: show or compare sales for the latest two months with records in the dataset. Example: "compare the latest two months in my data".
+- other_sales: sales questions outside the supported reports. A comparison covered by either two-month label above belongs to that label.
 - last_month: asks for sales in the single previous completed calendar month. Examples: "our last month sales", "last mnth sale", "how much did we sell last month?".
 - last_two_months: asks for sales in the previous two completed calendar months. Examples: "show last two month sales", "last 2 mnth sale", "past two months sales".
 - latest_two_data_months: explicitly asks for the latest two months available in the dataset, even if the data is historical.
@@ -243,11 +360,66 @@ if (intent === 'clarify') {
 
 if (['total_sales', 'last_month', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
 if (intent === 'other_sales') {
-  return res.json({
-    reply: 'I can currently calculate overall sales. This breakdown is not available yet.',
-  });
-}
+  const plan = await planSalesSummary(safeMessages);
 
+  if (typeof plan?.question === 'string' && plan.question.trim()) {
+    return res.json({ reply: plan.question.trim() });
+  }
+
+  const rows = await querySalesSummary(plan);
+  const format = (value) => Number(value).toLocaleString('en-IN', {
+    minimumFractionDigits: plan.metric === 'sales_amount' ? 2 : 0,
+    maximumFractionDigits: plan.metric === 'sales_amount' ? 2 : 0,
+  });
+
+  const label = (value) => {
+    if (plan.groupBy === 'quarter') return `Q${value}`;
+    if (plan.groupBy === 'month') return `Month ${value}`;
+    return String(value ?? 'Unspecified');
+  };
+
+  const metricName = {
+    sales_amount: 'Sales',
+    units: 'Units',
+    orders: 'Distinct orders',
+  }[plan.metric];
+
+  const lines = rows.map((row) =>
+    `${label(row.group_value)}: ${row.result == null ? 'No value recorded' : format(row.result)}`
+  );
+
+  // For a two-quarter question, show missing periods explicitly.
+  if (plan.groupBy === 'quarter' && plan.quarters?.length === 2) {
+    const [first, second] = plan.quarters;
+    const findQuarter = (q) => rows.find((row) => Number(row.group_value) === q);
+    const a = findQuarter(first);
+    const b = findQuarter(second);
+
+    for (const q of new Set(plan.quarters)) {
+      if (!findQuarter(q)) lines.push(`Q${q}: No data recorded`);
+    }
+
+    if (first !== second && a?.result != null && b?.result != null) {
+      const difference = Number(b.result) - Number(a.result);
+      const direction = difference > 0 ? 'higher' : 'lower';
+      lines.push(difference === 0
+        ? `Q${second} and Q${first} were equal.`
+        : `Q${second} was ${format(Math.abs(difference))} ${direction} than Q${first}.`);
+    }
+  }
+
+  const reply = lines.length
+    ? `${metricName} for ${plan.year}\n${lines.join('\n')}`
+    : `No matching data was recorded for ${plan.year}.`;
+
+  await pool.execute(
+    `INSERT INTO chat_conversations (phone_number, question, answer)
+     VALUES (?, ?, ?)`,
+    [phone, question, reply]
+  );
+
+  return res.json({ reply });
+}
  let reply;
 
 const formatSales = (amount) =>
