@@ -158,6 +158,52 @@ const phone = firebasePhone.slice(3);
       });
     }
 
+    const latestMessage = safeMessages[safeMessages.length - 1];
+const question = latestMessage.content.trim();
+
+const isTotalSalesQuestion =
+  latestMessage.role === 'user' &&
+  /^(?:(?:what (?:are|were|is|was)|show(?: me)?) (?:our |the )?)?total sales[?!.]*$/i.test(question);
+
+if (isTotalSalesQuestion) {
+  // `phone` comes from the verified Firebase token earlier in this route.
+  const [allowedUsers] = await pool.execute(
+    `SELECT 1
+     FROM report_access
+     WHERE phone_number = ? AND can_view_reports = 1
+     LIMIT 1`,
+    [phone]
+  );
+
+  if (allowedUsers.length === 0) {
+    return res.status(403).json({
+      message: 'Your account does not have access to sales reports.',
+    });
+  }
+
+  const [reportRows] = await pool.execute(
+    `SELECT COUNT(*) AS rows_with_sales, ROUND(SUM(SALES), 2) AS total_sales
+     FROM kaggle_sales
+     WHERE SALES IS NOT NULL`
+  );
+
+  const { rows_with_sales, total_sales } = reportRows[0];
+  const reply = total_sales == null
+    ? 'There are no recorded sales amounts yet.'
+    : `Total sales across all order statuses are ${Number(total_sales).toLocaleString(
+        'en-IN',
+        { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+      )}, based on ${rows_with_sales} rows.`;
+
+  await pool.execute(
+    `INSERT INTO chat_conversations (phone_number, question, answer)
+     VALUES (?, ?, ?)`,
+    [phone, question, reply]
+  );
+
+  return res.json({ reply });
+}
+
     const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const aiResponse = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
