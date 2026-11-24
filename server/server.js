@@ -1,5 +1,7 @@
 require('dotenv').config();
 
+const admin = require('firebase-admin');
+
 const firebaseKeyEncoded = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
 
 if (firebaseKeyEncoded && admin.apps.length === 0) {
@@ -37,7 +39,6 @@ async function requireFirebaseAuth(req, res, next) {
 const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
-const admin = require('firebase-admin');
 const app = express();
 const jwt = require('jsonwebtoken');
 
