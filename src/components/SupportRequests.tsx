@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import auth from '@react-native-firebase/auth';
 
 type SupportRequest = {
@@ -7,6 +7,9 @@ type SupportRequest = {
   module: string;
   issue_code: string;
   status: string;
+  user_remark: string | null;
+  resolution_remark: string | null;
+  engineer_remark?: string | null;
 };
 
 type Props = {
@@ -48,6 +51,10 @@ const SUPPORT_OPTIONS = {
       redemption_pending: 'Redemption is pending',
     },
   },
+  other: {
+  label: 'Other issue',
+  issues: { other_issue: 'Other issue' },
+},
 } as const;
 
 type SupportModule = keyof typeof SUPPORT_OPTIONS;
@@ -59,6 +66,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [selectedModule, setSelectedModule] = useState<SupportModule | null>(null);
   const [selectedIssue, setSelectedIssue] = useState('');
+  const [userRemark, setUserRemark] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formMessage, setFormMessage] = useState('');
   const [refreshCount, setRefreshCount] = useState(0);
@@ -101,7 +109,10 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
 
   async function submitRequest() {
   if (!selectedModule || !selectedIssue || submitting) return;
-
+    if (selectedModule === 'other' && !userRemark.trim()) {
+  setFormMessage('Please describe your issue before submitting.');
+  return;
+}
   setSubmitting(true);
   setFormMessage('');
 
@@ -119,6 +130,8 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
       body: JSON.stringify({
         module: selectedModule,
         issue_code: selectedIssue,
+        user_remark: userRemark.trim(),
+
       }),
     });
 
@@ -132,6 +145,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
 
     const result = await response.json();
     setFormMessage(`Request #${result.id} received.`);
+    setUserRemark('');
     setShowForm(false);
     setSelectedModule(null);
     setSelectedIssue('');
@@ -176,7 +190,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
         disabled={submitting}
         onPress={() => {
           setSelectedModule(key);
-          setSelectedIssue('');
+          setSelectedIssue(key === 'other' ? 'other_issue' : '');
           setFormMessage('');
         }}
         style={{ paddingVertical: 6 }}
@@ -206,6 +220,33 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
       </>
     )}
 
+{selectedModule && (
+  <View>
+    <Text style={{ fontWeight: '600', marginBottom: 6 }}>
+      {selectedModule === 'other'
+        ? 'Describe your issue (required)'
+        : 'Additional remarks (optional)'}
+    </Text>
+
+    <TextInput
+      value={userRemark}
+      onChangeText={setUserRemark}
+      placeholder="Tell the support team what happened"
+      multiline
+      maxLength={1000}
+      editable={!submitting}
+      textAlignVertical="top"
+      style={{
+        minHeight: 88,
+        borderWidth: 1,
+        borderColor: '#AAB4BE',
+        borderRadius: 8,
+        padding: 10,
+      }}
+    />
+  </View>
+)}
+
     <Pressable
       accessibilityRole="button"
       disabled={!selectedIssue || submitting}
@@ -224,6 +265,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
     <Pressable
       disabled={submitting}
       onPress={() => {
+        setUserRemark('');
         setShowForm(false);
         setSelectedModule(null);
         setSelectedIssue('');
@@ -248,16 +290,25 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
         <Text>You have no support requests yet.</Text>
       )}
 
-      {requests.map((request) => (
-        <View key={request.id} style={{ paddingVertical: 12 }}>
-          <Text style={{ fontWeight: '600' }}>
-            #{request.id} · {displayLabel(request.issue_code)}
-          </Text>
-          <Text>{request.status === 'resolved'
-  ? 'Completed'
-  : displayLabel(request.status)}</Text>
-        </View>
-      ))}
+     {requests.map((request) => (
+  <View key={request.id} style={{ paddingVertical: 12 }}>
+    <Text style={{ fontWeight: '600' }}>
+      #{request.id} · {displayLabel(request.issue_code)}
+    </Text>
+
+    <Text>
+      {request.status === 'resolved' ? 'Completed' : displayLabel(request.status)}
+    </Text>
+
+    {request.user_remark ? (
+      <Text>Your remark: {request.user_remark}</Text>
+    ) : null}
+
+    {request.engineer_remark ? (
+      <Text>Engineer’s remark: {request.engineer_remark}</Text>
+    ) : null}
+  </View>
+))}
     </View>
   );
 }

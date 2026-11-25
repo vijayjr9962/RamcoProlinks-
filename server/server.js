@@ -68,11 +68,16 @@ const supportIssues = new Map([
   ['product_catalog', new Set(['catalog_not_loading', 'product_missing'])],
   ['product_pdf', new Set(['pdf_not_opening', 'download_failed'])],
   ['coupon_redemption', new Set(['coupon_rejected', 'redemption_pending'])],
+  ['other', new Set(['other_issue'])],
 ]);
 
 // 1. Submit a support request.
 app.post('/api/support-requests', requireFirebaseAuth, async (req, res) => {
-  const { module: moduleName, issue_code: issueCode } = req.body ?? {};
+  const {
+  module: moduleName,
+  issue_code: issueCode,
+  user_remark: rawRemark = '',
+} = req.body ?? {};
 
   if (!supportIssues.get(moduleName)?.has(issueCode)) {
     return res.status(400).json({
@@ -80,12 +85,26 @@ app.post('/api/support-requests', requireFirebaseAuth, async (req, res) => {
     });
   }
 
+  if (typeof rawRemark !== 'string' || rawRemark.length > 1000) {
+  return res.status(400).json({
+    message: 'Keep your issue description within 1,000 characters.',
+  });
+}
+
+const userRemark = rawRemark.trim();
+
+if (moduleName === 'other' && !userRemark) {
+  return res.status(400).json({
+    message: 'Please describe the issue so the support engineer can help.',
+  });
+}
+
   try {
     const [result] = await pool.execute(
-      `INSERT INTO support_requests (owner_uid, module, issue_code)
-       VALUES (?, ?, ?)`,
-      [req.firebaseUser.uid, moduleName, issueCode]
-    );
+  `INSERT INTO support_requests (owner_uid, module, issue_code, user_remark)
+   VALUES (?, ?, ?, ?)`,
+  [req.firebaseUser.uid, moduleName, issueCode, userRemark || null]
+);
 
     return res.status(201).json({
       id: String(result.insertId),
@@ -102,7 +121,7 @@ app.get('/api/support-requests', requireFirebaseAuth, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT CAST(id AS CHAR) AS id, module, issue_code, status,
-              created_at, updated_at
+              created_at, updated_at,user_remark, resolution_remark
        FROM support_requests
        WHERE owner_uid = ?
        ORDER BY id DESC
@@ -128,7 +147,7 @@ app.get('/api/support-requests/:id', requireFirebaseAuth, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT CAST(id AS CHAR) AS id, module, issue_code, status,
-              created_at, updated_at
+              created_at, updated_at,user_remark, resolution_remark
        FROM support_requests
        WHERE owner_uid = ? AND id = CAST(? AS UNSIGNED)
        LIMIT 1`,
@@ -177,7 +196,7 @@ app.get('/api/support/engineer-access', ...engineerOnly, (req, res) => {
 app.get('/api/support/inbox', ...engineerOnly, async (req, res) => {
   try {
     const [requests] = await pool.execute(
-      `SELECT CAST(id AS CHAR) AS id, module, issue_code, status, created_at
+      `SELECT CAST(id AS CHAR) AS id, module, issue_code, status, created_at,user_remark, resolution_remark
        FROM support_requests
        WHERE (status = 'received' AND assigned_engineer_uid IS NULL)
           OR (status = 'in_progress' AND assigned_engineer_uid = ?)
@@ -254,14 +273,26 @@ app.patch('/api/support/inbox/:id', ...engineerOnly, async (req, res) => {
            AND assigned_engineer_uid IS NULL`,
         [engineerUid, id]
       );
-    } else {
+        } else {
+      const rawRemark = req.body?.engineer_remark;
+      const engineerRemark =
+        typeof rawRemark === 'string' ? rawRemark.trim() : '';
+
+      if (!engineerRemark || engineerRemark.length > 500) {
+        return res.status(400).json({
+          message: 'Enter an engineer remark between 1 and 500 characters.',
+        });
+      }
+
       [result] = await pool.execute(
         `UPDATE support_requests
-         SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP
+         SET status = 'resolved',
+             engineer_remark = ?,
+             resolved_at = CURRENT_TIMESTAMP
          WHERE id = CAST(? AS UNSIGNED)
            AND status = 'in_progress'
            AND assigned_engineer_uid = ?`,
-        [id, engineerUid]
+        [engineerRemark, id, engineerUid]
       );
     }
 

@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Button, Text, View } from 'react-native';
 import auth from '@react-native-firebase/auth';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, AppState, Button, Text, TextInput, View } from 'react-native';
 
 type Ticket = {
   id: string;
   module: string;
   issue_code: string;
   status: 'received' | 'in_progress';
+  user_remark?: string | null;
 };
 
 type Props = {
@@ -19,6 +20,7 @@ export default function SupportInbox({ apiBaseUrl, onBack }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [resolutionById, setResolutionById] = useState<Record<string, string>>({});
   const [refresh, setRefresh] = useState(0);
   const seenIds = useRef<Set<string> | null>(null);
 
@@ -84,6 +86,12 @@ export default function SupportInbox({ apiBaseUrl, onBack }: Props) {
 
   async function updateTicket(id: string, action: 'take' | 'complete') {
     if (busyId) return;
+    const resolution = (resolutionById[id] ?? '').trim();
+
+if (action === 'complete' && !resolution) {
+  Alert.alert('Resolution required', 'Explain how you resolved this request.');
+  return;
+}
     setBusyId(id);
 
     try {
@@ -97,7 +105,11 @@ export default function SupportInbox({ apiBaseUrl, onBack }: Props) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(
+  action === 'complete'
+    ? { action, resolution_remark: resolution }
+    : { action }
+),
       });
 
       if (!response.ok) {
@@ -131,6 +143,33 @@ export default function SupportInbox({ apiBaseUrl, onBack }: Props) {
           <Text style={{ fontWeight: '700' }}>Request #{ticket.id}</Text>
           <Text>{ticket.module.replace(/_/g, ' ')} · {ticket.issue_code.replace(/_/g, ' ')}</Text>
           <Text>{ticket.status === 'received' ? 'Waiting for review' : 'Assigned to you'}</Text>
+          {!!ticket.user_remark && <Text>User’s remarks: {ticket.user_remark}</Text>}
+
+{ticket.status === 'in_progress' && (
+  <View>
+    <Text style={{ fontWeight: '600', marginBottom: 6 }}>
+      Resolution remark (visible to the user)
+    </Text>
+    <TextInput
+      value={resolutionById[ticket.id] ?? ''}
+      onChangeText={(text) =>
+        setResolutionById((current) => ({ ...current, [ticket.id]: text }))
+      }
+      placeholder="Explain what you did to resolve this issue"
+      multiline
+      maxLength={1000}
+      editable={busyId !== ticket.id}
+      textAlignVertical="top"
+      style={{
+        minHeight: 88,
+        borderWidth: 1,
+        borderColor: '#AAB4BE',
+        borderRadius: 8,
+        padding: 10,
+      }}
+    />
+  </View>
+)}
           <Button
             title={ticket.status === 'received' ? 'Take request' : 'Mark completed'}
             disabled={busyId !== null}
