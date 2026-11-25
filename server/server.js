@@ -110,6 +110,11 @@ if (moduleName === 'other' && !userRemark) {
       id: String(result.insertId),
       status: 'received',
     });
+    try {
+  await notifySupportEngineers(result.insertId);
+} catch (pushError) {
+  console.error('Ticket saved, but engineer push failed:', pushError.message);
+}
   } catch (error) {
     console.error('Could not create support request:', error.code);
     return res.status(500).json({ message: 'Could not submit your request.' });
@@ -188,6 +193,81 @@ async function requireSupportEngineer(req, res, next) {
 
 const engineerOnly = [requireFirebaseAuth, requireSupportEngineer];
 
+// Called once after a successful login.
+app.get('/api/support/login-alerts', requireFirebaseAuth, async (req, res) => {
+  const uid = req.firebaseUser.uid;
+
+  try {
+    // Every user can see their own completed tickets.
+    const [closedTickets] = await pool.execute(
+      `SELECT CAST(id AS CHAR) AS id
+       FROM support_requests
+       WHERE owner_uid = ?
+         AND status = 'resolved'
+         AND closure_seen_at IS NULL
+       ORDER BY resolved_at ASC, id ASC
+       LIMIT 50`,
+      [uid]
+    );
+
+    // Only an active support engineer can see the waiting count.
+    const [engineers] = await pool.execute(
+      `SELECT 1 FROM support_engineers
+       WHERE firebase_uid = ? AND active = 1
+       LIMIT 1`,
+      [uid]
+    );
+
+    let waitingCount = 0;
+    if (engineers.length > 0) {
+      const [rows] = await pool.execute(
+        `SELECT COUNT(*) AS total
+         FROM support_requests
+         WHERE status = 'received' AND assigned_engineer_uid IS NULL`
+      );
+      waitingCount = Number(rows[0].total);
+    }
+
+    return res.json({ waitingCount, closedTickets });
+  } catch (error) {
+    console.error('Could not load support login alerts:', error.code);
+    return res.status(500).json({ message: 'Could not load support alerts.' });
+  }
+});
+
+// Called when the user acknowledges the closure popup.
+app.post('/api/support/login-alerts/seen', requireFirebaseAuth, async (req, res) => {
+  const ids = req.body?.ticketIds;
+
+  if (
+    !Array.isArray(ids) ||
+    ids.length === 0 ||
+    ids.length > 50 ||
+    !ids.every((id) => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id))
+  ) {
+    return res.status(400).json({ message: 'Invalid ticket numbers.' });
+  }
+
+  const placeholders = ids.map(() => 'CAST(? AS UNSIGNED)').join(', ');
+
+  try {
+    await pool.execute(
+      `UPDATE support_requests
+       SET closure_seen_at = CURRENT_TIMESTAMP
+       WHERE owner_uid = ?
+         AND status = 'resolved'
+         AND closure_seen_at IS NULL
+         AND id IN (${placeholders})`,
+      [req.firebaseUser.uid, ...ids]
+    );
+
+    return res.sendStatus(204);
+  } catch (error) {
+    console.error('Could not acknowledge ticket closures:', error.code);
+    return res.status(500).json({ message: 'Could not acknowledge ticket closures.' });
+  }
+});
+
 app.get('/api/support/engineer-access', ...engineerOnly, (req, res) => {
   return res.sendStatus(204);
 });
@@ -210,6 +290,54 @@ app.get('/api/support/inbox', ...engineerOnly, async (req, res) => {
     return res.status(500).json({ message: 'Could not load the support inbox.' });
   }
 });
+
+async function sendSupportPushMessages(){
+  for (let start = 0; start < messages.length; start += 100) {
+    const response = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(messages.slice(start, start + 100)),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Expo push returned HTTP ${response.status}`);
+    }
+
+    const result = await response.json();
+    for (const ticket of result.data ?? []) {
+      if (ticket.status === 'error') {
+        console.warn('Support push rejected:', ticket.details?.error ?? 'unknown');
+      }
+    }
+  } 
+}
+
+async function notifySupportEngineers(requestId) {
+  const [devices] = await pool.execute(
+    `SELECT DISTINCT d.expo_push_token
+     FROM support_engineers AS e
+     JOIN device_push_tokens AS d ON d.owner_uid = e.firebase_uid
+     WHERE e.active = 1
+       AND d.expo_push_token IS NOT NULL
+       AND d.expo_push_token <> ''`
+  );
+
+  const messages = devices.map(({ expo_push_token }) => ({
+    to: expo_push_token,
+    title: 'Ramco Prolinks Support',
+    body: 'A new support request is waiting for review.',
+    sound: 'default',
+    channelId: 'default',
+    priority: 'high',
+    data: {
+      type: 'support_request_raised',
+      requestId: String(requestId),
+    },
+  }));
+
+  await sendSupportPushMessages(messages);
+}
 
 async function notifySupportRequestOwner(requestId) {
   const [devices] = await pool.execute(

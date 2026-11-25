@@ -2,11 +2,29 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import auth from '@react-native-firebase/auth';
 
+const STATUS_BADGES = {
+  received: {
+    label: 'Opened',
+    backgroundColor: '#DBEAFE',
+    color: '#1E40AF',
+  },
+  in_progress: {
+    label: 'In progress',
+    backgroundColor: '#FEF3C7',
+    color: '#78350F',
+  },
+  resolved: {
+    label: 'Resolved',
+    backgroundColor: '#DCFCE7',
+    color: '#166534',
+  },
+} as const;
+
 type SupportRequest = {
   id: string;
   module: string;
   issue_code: string;
-  status: string;
+  status: keyof typeof STATUS_BADGES;
   user_remark: string | null;
   resolution_remark: string | null;
   engineer_remark?: string | null;
@@ -292,13 +310,28 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
 
      {requests.map((request) => (
   <View key={request.id} style={{ paddingVertical: 12 }}>
-    <Text style={{ fontWeight: '600' }}>
-      #{request.id} · {displayLabel(request.issue_code)}
-    </Text>
+    <Text>{displayLabel(request.module)}</Text>
 
-    <Text>
-      {request.status === 'resolved' ? 'Completed' : displayLabel(request.status)}
-    </Text>
+<View
+  style={{
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: STATUS_BADGES[request.status].backgroundColor,
+  }}
+>
+  <Text
+    style={{
+      color: STATUS_BADGES[request.status].color,
+      fontWeight: '700',
+    }}
+  >
+    {STATUS_BADGES[request.status].label}
+  </Text>
+</View>
 
     {request.user_remark ? (
       <Text>Your remark: {request.user_remark}</Text>
