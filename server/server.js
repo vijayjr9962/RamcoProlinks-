@@ -274,7 +274,7 @@ app.patch('/api/support/inbox/:id', ...engineerOnly, async (req, res) => {
         [engineerUid, id]
       );
         } else {
-      const rawRemark = req.body?.engineer_remark;
+const rawRemark = req.body?.engineer_remark ?? req.body?.resolution_remark;
       const engineerRemark =
         typeof rawRemark === 'string' ? rawRemark.trim() : '';
 
