@@ -1,10 +1,21 @@
+import SupportRequests from '../components/SupportRequests';
+import SupportInbox from '../components/SupportInbox';
+import type { FirebaseAuthTypes } from '@react-native-firebase/auth';
+import auth from '@react-native-firebase/auth';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import Constants from 'expo-constants';
+import { File, Paths } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Notifications from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
+import * as Sharing from 'expo-sharing';
 import { useEffect, useState } from 'react';
 import {
   Alert,
   Image,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,18 +23,19 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  View,
-  Modal
+  View
 } from 'react-native';
-import { File, Paths } from 'expo-file-system';
-import * as FileSystem from 'expo-file-system/legacy';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import * as Sharing from 'expo-sharing';
-import * as Notifications from 'expo-notifications';
-import Constants from 'expo-constants';
-import auth from '@react-native-firebase/auth';
-import type { FirebaseAuthTypes } from '@react-native-firebase/auth';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 type Step =
   | 'login'
@@ -35,7 +47,9 @@ type Step =
   | 'scan'
   | 'catalog'
   | 'pdf'
-  | 'chat';
+  | 'chat'
+  | 'support'
+  | 'support-inbox';
 
 const categories = [
   'Retailer',
@@ -96,6 +110,32 @@ type ChatMessage = {
   content: string;
 };
 
+const LANGUAGE_PROMPT: ChatMessage = {
+  role: 'assistant',
+  content:
+    'Welcome to Ramco Prolinks! Which language would you like to use?\n' +
+    'Type English, தமிழ் (Tamil), or हिंदी (Hindi).',
+};
+
+const LANGUAGE_GREETING: Record<ChatLanguage, string> = {
+  English: 'Welcome to Ramco Prolinks! How can I help you?',
+  Tamil: 'ராம்கோ ப்ரோலிங்க்ஸுக்கு வரவேற்கிறோம்! உங்களுக்கு எப்படி உதவலாம்?',
+  Hindi: 'रामको प्रोलिंक्स में आपका स्वागत है! मैं आपकी क्या मदद कर सकता हूँ?',
+};
+
+function readChatLanguage(input: string): ChatLanguage | null {
+  const text = input.trim().toLowerCase();
+  if (/\b(english|en)\b|ஆங்கிலம்|अंग्रेज़ी/u.test(text)) return 'English';
+  if (/\b(tamil|tamizh|ta)\b|தமிழ்|तमिल/u.test(text)) return 'Tamil';
+  if (/\b(hindi|hi)\b|हिन्दी|हिंदी|இந்தி/u.test(text) && text !== 'hi') return 'Hindi';
+  return null;
+}
+
+const WELCOME_MESSAGE: ChatMessage = {
+  role: 'assistant',
+  content: 'Welcome to Ramco Prolinks! Type English, தமிழ், or हिन्दी to choose your chat language.',
+};
+
 export default function HomeScreen() {
   const [step, setStep] = useState<Step>('login');
   const [pdfDocuments, setPdfDocuments] = useState<PdfDocument[]>([]);
@@ -116,12 +156,7 @@ export default function HomeScreen() {
   const [popupNotification, setPopupNotification] =
   useState<NotificationItem | null>(null);
   const [activePhone, setActivePhone] = useState('');
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      role: 'assistant',
-      content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?',
-    },
-  ]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([LANGUAGE_PROMPT]);
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatLanguage, setChatLanguage] = useState<ChatLanguage | null>(null);
@@ -129,58 +164,44 @@ export default function HomeScreen() {
   useState<FirebaseAuthTypes.ConfirmationResult | null>(null);
   const [loginConfirmation, setLoginConfirmation] =
   useState<FirebaseAuthTypes.ConfirmationResult | null>(null);
+  const [engineerUid, setEngineerUid] = useState<string | null>(null);
 
+useEffect(() => {
+  let active = true;
+  const user = auth().currentUser;
+  setEngineerUid(null);
+
+  if (step === 'home' && user) {
+    const checkEngineerAccess = async () => {
+      try {
+        const token = await user.getIdToken();
+        const response = await fetch(
+          `${API_BASE_URL}/api/support/engineer-access`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+
+        if (active && response.ok && auth().currentUser?.uid === user.uid) {
+          setEngineerUid(user.uid);
+        }
+      } catch {
+        // Keep the inbox button hidden if the access check fails.
+      }
+    };
+
+    void checkEngineerAccess();
+  }
+
+  return () => {
+    active = false;
+  };
+}, [step, activePhone]);
 
   useEffect(() => {
-    if (step !== 'chat' || !activePhone) return;
-    let isActive = true;
-
-
-    const loadChatHistory = async () => {
-  try {
-    const firebaseUser = auth().currentUser;
-
-    if (!firebaseUser) {
-      throw new Error('Please sign in again.');
-    }
-
-    const idToken = await firebaseUser.getIdToken();
-
-    const response = await fetch(`${API_BASE_URL}/api/chat/history`, {
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-    });
-
-    const result = await response.json();
-
-    if (!response.ok) {
-      throw new Error(result.message || 'Could not load chat history.');
-    }
-
-    if (isActive) {
-      setChatMessages(
-        Array.isArray(result.messages) && result.messages.length > 0
-          ? result.messages
-          : [
-              {
-                role: 'assistant',
-                content:
-                  'Hello! I am the Ramco Prolinks assistant. How can I help you?',
-              },
-            ]
-      );
-    }
-  } catch (error) {
-    console.log('Could not load this user’s chat history:', error);
+  if (step === 'chat') {
+    setChatMessages([WELCOME_MESSAGE]);
+    setChatInput('');
   }
-};
-    
-    loadChatHistory();
-    return () => {
-      isActive = false;
-    };
-  }, [step, activePhone]);
+}, [step, activePhone]);
 
   useEffect(() => {
   let isActive = true;
@@ -426,26 +447,51 @@ setStep('registered-otp');
 
   async function logOut() {
   try {
-    await auth().signOut();
-  } catch (error) {
-    console.log('Firebase sign-out failed:', error);
-  
-    setName('');
-    setPhone('');
-    setPincode('');
-    setCategory('');
-    setLoginPhone('');
-    setOtp('');
-    setShowCategories(false);
-    setScannedData(null);
-    setActivePhone('');
-    setChatMessages([
-      { role: 'assistant', content: 'Hello! I am the Ramco Prolinks assistant. How can I help you?' },
-    ]);
-    setRegistrationConfirmation(null);
-    setLoginConfirmation(null);
-    setStep('login');
-  }};
+    const user = auth().currentUser;
+
+if (user && Platform.OS !== 'web') {
+  const expoPushToken = await SecureStore.getItemAsync('registeredExpoPushToken');
+
+  if (expoPushToken) {
+    const idToken = await user.getIdToken();
+
+    const response = await fetch(`${API_BASE_URL}/api/device-push-tokens`, {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ expoPushToken }),
+    });
+
+    if (!response.ok) {
+      throw new Error('Could not unlink notifications on this device.');
+    }
+
+    await SecureStore.deleteItemAsync('registeredExpoPushToken');
+  }
+}
+
+await auth().signOut();
+  } catch {
+    Alert.alert('Logout failed', 'Please try again.');
+    return;
+  }
+
+  setName('');
+  setPhone('');
+  setPincode('');
+  setCategory('');
+  setLoginPhone('');
+  setOtp('');
+  setShowCategories(false);
+  setScannedData(null);
+  setActivePhone('');
+  resetChat();
+  setRegistrationConfirmation(null);
+  setLoginConfirmation(null);
+  setStep('login');
+};
 
   function handleQrScanned(data: string) {
     if (scannedData) return;
@@ -501,8 +547,15 @@ async function openDatabasePdf() {
   }
 }
 
+function resetChat() {
+  setChatMessages([WELCOME_MESSAGE]);
+  setChatInput('');
+  setChatLanguage(null);
+}
+
 async function openHomeWithNotifications(phoneNumber: string) {
   setActivePhone(phoneNumber);
+  resetChat();
   setStep('home');
 
   try {
@@ -556,14 +609,27 @@ async function registerDevicePushToken(phoneNumber: string) {
       await Notifications.getExpoPushTokenAsync({ projectId })
     ).data;
 
-    const response = await fetch(
-      `${API_BASE_URL}/api/device-push-tokens`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phoneNumber, expoPushToken }),
-      }
-    );
+
+
+    const user = auth().currentUser;
+if (!user) return;
+
+const idToken = await user.getIdToken();
+
+await SecureStore.setItemAsync('registeredExpoPushToken', expoPushToken);
+
+const response = await fetch(`${API_BASE_URL}/api/device-push-tokens`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+  },
+  body: JSON.stringify({ phone: phoneNumber, expoPushToken }),
+});
+
+if (!response.ok) {
+  console.log('Push registration failed with HTTP status', response.status);
+}
 
     if (!response.ok) {
       console.log('Backend could not save the push token.');
@@ -576,6 +642,58 @@ async function registerDevicePushToken(phoneNumber: string) {
   async function sendChatMessage() {
     const question = chatInput.trim();
     if (!question || chatLoading) return;
+
+    if (!chatLanguage) {
+  const choices: Record<string, ChatLanguage> = {
+    english: 'English',
+    tamil: 'Tamil',
+    'தமிழ்': 'Tamil',
+    hindi: 'Hindi',
+    'हिंदी': 'Hindi',
+    'हिन्दी': 'Hindi',
+  };
+
+  const selected = choices[question.toLowerCase()];
+
+  if (!selected) {
+    Alert.alert('Choose a language', 'Type English, தமிழ், or हिन्दी.');
+    return;
+  }
+
+  const greeting: Record<ChatLanguage, string> = {
+    English: 'I’ll reply in English. How can I help you?',
+    Tamil: 'நான் தமிழில் பதிலளிப்பேன். உங்களுக்கு எப்படி உதவலாம்?',
+    Hindi: 'मैं हिंदी में जवाब दूँगा। मैं आपकी कैसे मदद कर सकता हूँ?',
+  };
+
+  setChatLanguage(selected);
+  setChatInput('');
+  setChatMessages((current) => [
+    ...current,
+    { role: 'user', content: question },
+    { role: 'assistant', content: greeting[selected] },
+  ]);
+  return;
+}
+
+    if (!chatLanguage) {
+  const selected = readChatLanguage(question);
+  setChatInput('');
+
+  setChatMessages((current) => [
+    ...current,
+    { role: 'user', content: question },
+    {
+      role: 'assistant',
+      content: selected
+        ? LANGUAGE_GREETING[selected]
+        : 'Please type English, தமிழ், or हिंदी to start.',
+    },
+  ]);
+
+  if (selected) setChatLanguage(selected);
+  return;
+}
 
     const userMessage: ChatMessage = { role: 'user', content: question };
     const nextMessages = [...chatMessages, userMessage];
@@ -598,8 +716,9 @@ const idToken = await firebaseUser.getIdToken();
   Authorization: `Bearer ${idToken}`,
 },
         body: JSON.stringify({
-              messages: nextMessages.slice(-12),
-        }),
+  language: chatLanguage,
+  messages: nextMessages.slice(-12),
+}),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -619,18 +738,22 @@ const idToken = await firebaseUser.getIdToken();
     }
   }
 
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height' }
       >
         <ScrollView
-          contentContainerStyle={styles.page}
-          keyboardShouldPersistTaps="handled"
-        >
+  style={styles.flex}
+  contentContainerStyle={step === 'chat' ? styles.chatPage : styles.page}
+  scrollEnabled={step !== 'chat'}
+  keyboardShouldPersistTaps="handled"
+>
+      {step !== 'chat' && (
           <View style={styles.brandRow}>
             <View style={styles.logo}>
               <Text style={styles.logoText}>R</Text>
@@ -639,7 +762,7 @@ const idToken = await firebaseUser.getIdToken();
               RAMCO <Text style={styles.brandAccent}>PROLINKS</Text>
             </Text>
           </View>
-
+        )}
           {step === 'login' && (
             <View style={styles.card}>
               <Text style={styles.eyebrow}>WELCOME</Text>
@@ -971,6 +1094,20 @@ const idToken = await firebaseUser.getIdToken();
   </Pressable>
 </View>
 
+    <Pressable
+  style={styles.primaryButton}
+  onPress={() => setStep('support')}
+>
+  <Text style={styles.primaryButtonText}>My Support Requests</Text>
+</Pressable>
+    {engineerUid && engineerUid === auth().currentUser?.uid && (
+  <Pressable
+    style={styles.primaryButton}
+    onPress={() => setStep('support-inbox')}
+  >
+    <Text style={styles.primaryButtonText}>Support Inbox</Text>
+  </Pressable>
+)}
               <Pressable style={styles.moduleButton5} onPress={logOut}>
                 <Text style={styles.moduleButton5Text}>Log out</Text>
               </Pressable>
@@ -1012,9 +1149,23 @@ const idToken = await firebaseUser.getIdToken();
             </>
           )}
 
+          {step === 'support' && (
+  <SupportRequests
+    apiBaseUrl={API_BASE_URL}
+    onBack={() => setStep('home')}
+  />
+)}
+
+    {step === 'support-inbox' && (
+  <SupportInbox
+    apiBaseUrl={API_BASE_URL}
+    onBack={() => setStep('home')}
+  />
+)}
+
           {step === 'chat' && (
-            <View style={styles.card}>
-              <Pressable onPress={() => setStep('home')}>
+              <View style={[styles.card, { flex: 1, minHeight: 0, padding: 12 }]}>
+                <Pressable onPress={() => setStep('home')}>
                 <Text style={styles.back}>‹ Back to home</Text>
               </Pressable>
               <Text style={styles.eyebrow}>RAMCO PROLINKS</Text>
@@ -1184,6 +1335,11 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: '#F4F7FB' },
   page: { flexGrow: 1, padding: 24, justifyContent: 'center' },
+  chatPage: {
+  flex: 1,
+  paddingHorizontal: 12,
+  paddingVertical: 6,
+},
   brandRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 28 },
   logo: {
     width: 42,
@@ -1360,7 +1516,8 @@ moduleGrid: {
   marginTop: 8,
 },
 chatHistory: {
-  height: 360,
+  flex: 1,
+minHeight: 0,
   marginTop: 12,
   borderWidth: 1,
   borderColor: '#D9E2EC',

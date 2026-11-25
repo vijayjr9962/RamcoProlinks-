@@ -1,0 +1,263 @@
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import auth from '@react-native-firebase/auth';
+
+type SupportRequest = {
+  id: string;
+  module: string;
+  issue_code: string;
+  status: string;
+};
+
+type Props = {
+  apiBaseUrl: string;
+  onBack: () => void;
+};
+
+function displayLabel(value: string) {
+  const words = value.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const SUPPORT_OPTIONS = {
+  qr_scan: {
+    label: 'Scan QR',
+    issues: {
+      camera_not_opening: 'Camera does not open',
+      qr_not_recognized: 'QR code is not recognized',
+    },
+  },
+  product_catalog: {
+    label: 'Product catalog',
+    issues: {
+      catalog_not_loading: 'Catalog does not load',
+      product_missing: 'A product is missing',
+    },
+  },
+  product_pdf: {
+    label: 'Product PDF',
+    issues: {
+      pdf_not_opening: 'PDF does not open',
+      download_failed: 'Download failed',
+    },
+  },
+  coupon_redemption: {
+    label: 'Coupon redemption',
+    issues: {
+      coupon_rejected: 'Coupon was rejected',
+      redemption_pending: 'Redemption is pending',
+    },
+  },
+} as const;
+
+type SupportModule = keyof typeof SUPPORT_OPTIONS;
+
+export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
+  const [requests, setRequests] = useState<SupportRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [selectedModule, setSelectedModule] = useState<SupportModule | null>(null);
+  const [selectedIssue, setSelectedIssue] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [formMessage, setFormMessage] = useState('');
+  const [refreshCount, setRefreshCount] = useState(0);
+  useEffect(() => {
+    let active = true;
+
+    async function loadRequests() {
+      try {
+        const user = auth().currentUser;
+        if (!user) throw new Error('Please sign in again.');
+
+        const token = await user.getIdToken();
+        const response = await fetch(`${apiBaseUrl}/api/support-requests`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (!response.ok) {
+          throw new Error(
+            response.status === 401
+              ? 'Please sign in again.'
+              : 'Could not load your support requests.'
+          );
+        }
+
+        const data = await response.json();
+        if (active) setRequests(data.requests);
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Please try again.');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    loadRequests();
+    setError('');
+    return () => { active = false; };
+  }, [apiBaseUrl, refreshCount]);
+
+  async function submitRequest() {
+  if (!selectedModule || !selectedIssue || submitting) return;
+
+  setSubmitting(true);
+  setFormMessage('');
+
+  try {
+    const user = auth().currentUser;
+    if (!user) throw new Error('Please sign in again.');
+
+    const token = await user.getIdToken();
+    const response = await fetch(`${apiBaseUrl}/api/support-requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        module: selectedModule,
+        issue_code: selectedIssue,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        response.status === 401
+          ? 'Please sign in again.'
+          : 'Could not submit your request.'
+      );
+    }
+
+    const result = await response.json();
+    setFormMessage(`Request #${result.id} received.`);
+    setShowForm(false);
+    setSelectedModule(null);
+    setSelectedIssue('');
+    setRefreshCount((count) => count + 1);
+  } catch (err) {
+    setFormMessage(err instanceof Error ? err.message : 'Please try again.');
+  } finally {
+    setSubmitting(false);
+  }
+}
+
+  return (
+    <View style={{ padding: 20, backgroundColor: 'white', borderRadius: 16 }}>
+      <Pressable onPress={onBack} accessibilityRole="button">
+        <Text>‹ Back to home</Text>
+      </Pressable>
+
+      <Text style={{ fontSize: 24, fontWeight: '600', marginVertical: 16 }}>
+        My Support Requests
+      </Text>
+
+        {!showForm ? (
+  <Pressable
+    accessibilityRole="button"
+    onPress={() => {
+      setFormMessage('');
+      setShowForm(true);
+    }}
+    style={{ paddingVertical: 12 }}
+  >
+    <Text style={{ color: '#005A9C', fontWeight: '700' }}>
+      + Raise a request
+    </Text>
+  </Pressable>
+) : (
+  <View style={{ gap: 10, marginBottom: 16 }}>
+    <Text style={{ fontWeight: '600' }}>1. Which module needs help?</Text>
+
+    {(Object.keys(SUPPORT_OPTIONS) as SupportModule[]).map((key) => (
+      <Pressable
+        key={key}
+        disabled={submitting}
+        onPress={() => {
+          setSelectedModule(key);
+          setSelectedIssue('');
+          setFormMessage('');
+        }}
+        style={{ paddingVertical: 6 }}
+      >
+        <Text>
+          {selectedModule === key ? '●' : '○'} {SUPPORT_OPTIONS[key].label}
+        </Text>
+      </Pressable>
+    ))}
+
+    {selectedModule && (
+      <>
+        <Text style={{ fontWeight: '600' }}>2. What happened?</Text>
+
+        {Object.entries(SUPPORT_OPTIONS[selectedModule].issues).map(
+          ([code, label]) => (
+            <Pressable
+              key={code}
+              disabled={submitting}
+              onPress={() => setSelectedIssue(code)}
+              style={{ paddingVertical: 6 }}
+            >
+              <Text>{selectedIssue === code ? '●' : '○'} {label}</Text>
+            </Pressable>
+          )
+        )}
+      </>
+    )}
+
+    <Pressable
+      accessibilityRole="button"
+      disabled={!selectedIssue || submitting}
+      onPress={submitRequest}
+      style={{
+        padding: 12,
+        borderRadius: 8,
+        backgroundColor: selectedIssue && !submitting ? '#0B2545' : '#687888',
+      }}
+    >
+      <Text style={{ color: 'white', textAlign: 'center' }}>
+        {submitting ? 'Submitting…' : 'Submit request'}
+      </Text>
+    </Pressable>
+
+    <Pressable
+      disabled={submitting}
+      onPress={() => {
+        setShowForm(false);
+        setSelectedModule(null);
+        setSelectedIssue('');
+        setFormMessage('');
+      }}
+    >
+      <Text>Cancel</Text>
+    </Pressable>
+  </View>
+)}
+
+{!!formMessage && (
+  <Text accessibilityLiveRegion="polite" style={{ marginVertical: 8 }}>
+    {formMessage}
+  </Text>
+)}
+
+      {loading && <ActivityIndicator />}
+      {!!error && <Text>{error}</Text>}
+
+      {!loading && !error && requests.length === 0 && (
+        <Text>You have no support requests yet.</Text>
+      )}
+
+      {requests.map((request) => (
+        <View key={request.id} style={{ paddingVertical: 12 }}>
+          <Text style={{ fontWeight: '600' }}>
+            #{request.id} · {displayLabel(request.issue_code)}
+          </Text>
+          <Text>{request.status === 'resolved'
+  ? 'Completed'
+  : displayLabel(request.status)}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}

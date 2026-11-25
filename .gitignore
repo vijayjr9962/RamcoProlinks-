@@ -61,3 +61,6 @@ web-build/
 # Local database exports and PDF text files
 *.sql
 server/pdfs/*.txt
+
+/node_modules_bad/
+/node_modules_incomplete/

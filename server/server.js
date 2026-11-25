@@ -63,6 +63,232 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+const supportIssues = new Map([
+  ['qr_scan', new Set(['camera_not_opening', 'qr_not_recognized'])],
+  ['product_catalog', new Set(['catalog_not_loading', 'product_missing'])],
+  ['product_pdf', new Set(['pdf_not_opening', 'download_failed'])],
+  ['coupon_redemption', new Set(['coupon_rejected', 'redemption_pending'])],
+]);
+
+// 1. Submit a support request.
+app.post('/api/support-requests', requireFirebaseAuth, async (req, res) => {
+  const { module: moduleName, issue_code: issueCode } = req.body ?? {};
+
+  if (!supportIssues.get(moduleName)?.has(issueCode)) {
+    return res.status(400).json({
+      message: 'Choose a valid issue for the selected module.',
+    });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      `INSERT INTO support_requests (owner_uid, module, issue_code)
+       VALUES (?, ?, ?)`,
+      [req.firebaseUser.uid, moduleName, issueCode]
+    );
+
+    return res.status(201).json({
+      id: String(result.insertId),
+      status: 'received',
+    });
+  } catch (error) {
+    console.error('Could not create support request:', error.code);
+    return res.status(500).json({ message: 'Could not submit your request.' });
+  }
+});
+
+// 2. Show the signed-in user's 50 most recent requests.
+app.get('/api/support-requests', requireFirebaseAuth, async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT CAST(id AS CHAR) AS id, module, issue_code, status,
+              created_at, updated_at
+       FROM support_requests
+       WHERE owner_uid = ?
+       ORDER BY id DESC
+       LIMIT 50`,
+      [req.firebaseUser.uid]
+    );
+
+    return res.json({ requests: rows });
+  } catch (error) {
+    console.error('Could not list support requests:', error.code);
+    return res.status(500).json({ message: 'Could not load your requests.' });
+  }
+});
+
+// 3. Open one request belonging to the signed-in user.
+app.get('/api/support-requests/:id', requireFirebaseAuth, async (req, res) => {
+  const { id } = req.params;
+
+  if (!/^[1-9]\d{0,19}$/.test(id)) {
+    return res.status(400).json({ message: 'Invalid request number.' });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT CAST(id AS CHAR) AS id, module, issue_code, status,
+              created_at, updated_at
+       FROM support_requests
+       WHERE owner_uid = ? AND id = CAST(? AS UNSIGNED)
+       LIMIT 1`,
+      [req.firebaseUser.uid, id]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({ message: 'Request not found.' });
+    }
+
+    return res.json({ request: rows[0] });
+  } catch (error) {
+    console.error('Could not load support request:', error.code);
+    return res.status(500).json({ message: 'Could not load your request.' });
+  }
+});
+
+// Firebase verifies the login first. Then check the engineer's permission.
+async function requireSupportEngineer(req, res, next) {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT 1 FROM support_engineers
+       WHERE firebase_uid = ? AND active = 1
+       LIMIT 1`,
+      [req.firebaseUser.uid]
+    );
+
+    if (rows.length === 0) {
+      return res.status(403).json({ message: 'Support engineer access required.' });
+    }
+
+    return next();
+  } catch (error) {
+    console.error('Could not check engineer access:', error.code);
+    return res.status(500).json({ message: 'Could not check engineer access.' });
+  }
+}
+
+const engineerOnly = [requireFirebaseAuth, requireSupportEngineer];
+
+app.get('/api/support/engineer-access', ...engineerOnly, (req, res) => {
+  return res.sendStatus(204);
+});
+
+// Open the engineer inbox.
+app.get('/api/support/inbox', ...engineerOnly, async (req, res) => {
+  try {
+    const [requests] = await pool.execute(
+      `SELECT CAST(id AS CHAR) AS id, module, issue_code, status, created_at
+       FROM support_requests
+       WHERE (status = 'received' AND assigned_engineer_uid IS NULL)
+          OR (status = 'in_progress' AND assigned_engineer_uid = ?)
+       ORDER BY id DESC`,
+      [req.firebaseUser.uid]
+    );
+
+    return res.json({ requests });
+  } catch (error) {
+    console.error('Could not load support inbox:', error.code);
+    return res.status(500).json({ message: 'Could not load the support inbox.' });
+  }
+});
+
+async function notifySupportRequestOwner(requestId) {
+  const [devices] = await pool.execute(
+    `SELECT DISTINCT d.expo_push_token
+     FROM support_requests AS r
+     JOIN device_push_tokens AS d ON d.owner_uid = r.owner_uid
+     WHERE r.id = CAST(? AS UNSIGNED) AND r.status = 'resolved'`,
+    [requestId]
+  );
+
+  const messages = devices.map(({ expo_push_token }) => ({
+    to: expo_push_token,
+    title: 'Ramco Prolinks',
+    body: 'Your support request has been completed.',
+    sound: 'default',
+    channelId: 'default',
+    priority: 'high',
+    data: { type: 'support_completed', requestId: String(requestId) },
+  }));
+
+  for (let start = 0; start < messages.length; start += 100) {
+    const response = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(messages.slice(start, start + 100)),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Expo push returned HTTP ${response.status}`);
+    }
+
+    const result = await response.json();
+    for (const ticket of result.data ?? []) {
+      if (ticket.status === 'error') {
+        console.warn('Support push rejected:', ticket.details?.error ?? 'unknown');
+      }
+    }
+  }
+}
+
+// Take or complete a request.
+app.patch('/api/support/inbox/:id', ...engineerOnly, async (req, res) => {
+  const { id } = req.params;
+  const { action } = req.body ?? {};
+  const engineerUid = req.firebaseUser.uid;
+
+  if (!/^[1-9]\d{0,19}$/.test(id) || !['take', 'complete'].includes(action)) {
+    return res.status(400).json({ message: 'Invalid request number or action.' });
+  }
+
+  try {
+    let result;
+
+    if (action === 'take') {
+      [result] = await pool.execute(
+        `UPDATE support_requests
+         SET assigned_engineer_uid = ?, status = 'in_progress'
+         WHERE id = CAST(? AS UNSIGNED)
+           AND status = 'received'
+           AND assigned_engineer_uid IS NULL`,
+        [engineerUid, id]
+      );
+    } else {
+      [result] = await pool.execute(
+        `UPDATE support_requests
+         SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP
+         WHERE id = CAST(? AS UNSIGNED)
+           AND status = 'in_progress'
+           AND assigned_engineer_uid = ?`,
+        [id, engineerUid]
+      );
+    }
+
+    if (result.affectedRows !== 1) {
+      return res.status(409).json({
+        message: 'This request changed or is unavailable. Refresh your inbox.',
+      });
+    }
+
+    if (action === 'complete') {
+  try {
+    await notifySupportRequestOwner(id);
+  } catch (error) {
+    console.error('Request completed, but push failed:', error.message);
+  }
+}
+
+    return res.json({
+      id,
+      status: action === 'take' ? 'in_progress' : 'resolved',
+    });
+  } catch (error) {
+    console.error('Could not update support request:', error.code);
+    return res.status(500).json({ message: 'Could not update the request.' });
+  }
+});
+
 app.get('/api/chat/history', requireFirebaseAuth, async (req, res) => {
   const verifiedPhone = req.firebaseUser.phone_number;
 
@@ -308,7 +534,14 @@ Return only the label. Do not answer the question.`,
   return label;
 }
 
-app.post('/api/chat', requireFirebaseAuth, async (req, res) => {  const { messages } = req.body ?? {};
+app.post('/api/chat', requireFirebaseAuth, async (req, res) => {  
+const { messages, language } = req.body ?? {};
+
+if (!['English', 'Tamil', 'Hindi'].includes(language)) {
+  return res.status(400).json({
+    message: 'Please choose English, Tamil, or Hindi before sending a question.',
+  });
+}
 const firebasePhone = req.firebaseUser.phone_number;
 
 if (
@@ -559,7 +792,16 @@ AND (${months.map(() => '(YEAR_ID = ? AND MONTH_ID = ?)').join(' OR ')})
       body: JSON.stringify({
         systemInstruction: {
           parts: [{
-            text: 'You are the Ramco Prolinks in-app assistant. Answer only questions directly related to these app modules: (1) scanning QR codes, (2) browsing the product catalog, (3) opening or downloading product PDFs, and (4) coupon redemption. You may explain how to use these modules and help troubleshoot them. If a question is not about one of these four modules, politely say you can only help with those modules. Use simple words. Do not invent product information, prices, coupon rules, or account details. If you do not know an answer about a module, say so clearly.',
+text: [
+  'You are the Ramco Prolinks in-app assistant.',
+  `Write every reply in ${language}, even if the user asks in another language.`,
+  'Use Tamil script for Tamil and Devanagari script for Hindi.',
+  'Keep product names, file names, and exact app button labels as written.',
+  'Help only with QR scanning, the product catalog, product PDFs, and coupon redemption.',
+  'If the question is outside these modules, explain that politely in the selected language.',
+  'Use simple words. Do not invent prices, coupon rules, or account details.',
+  'If you do not know the answer, say so in the selected language.',
+].join(' '),
           }],
         },
         contents: safeMessages.map((item) => ({
@@ -611,6 +853,26 @@ AND (${months.map(() => '(YEAR_ID = ? AND MONTH_ID = ?)').join(' OR ')})
   }
 });
 
+app.delete('/api/device-push-tokens', requireFirebaseAuth, async (req, res) => {
+  const token = req.body?.expoPushToken;
+
+  if (typeof token !== 'string' || !token.trim()) {
+    return res.status(400).json({ message: 'A device token is required.' });
+  }
+
+  try {
+    await pool.execute(
+      `DELETE FROM device_push_tokens
+       WHERE owner_uid = ? AND expo_push_token = ?`,
+      [req.firebaseUser.uid, token]
+    );
+    return res.sendStatus(204);
+  } catch (error) {
+    console.error('Could not unlink device:', error.code);
+    return res.status(500).json({ message: 'Could not unlink this device.' });
+  }
+});
+
 app.post('/api/device-push-tokens', requireFirebaseAuth, async (req, res) => {  const { phone, expoPushToken } = req.body ?? {};
 
   if (
@@ -632,13 +894,14 @@ if (verifiedPhone !== `+91${phone}`) {
 
   try {
     await pool.execute(
-      `INSERT INTO device_push_tokens (phone_number, expo_push_token)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE
-         phone_number = VALUES(phone_number),
-         updated_at = CURRENT_TIMESTAMP`,
-      [phone, expoPushToken]
-    );
+  `INSERT INTO device_push_tokens (phone_number, expo_push_token, owner_uid)
+   VALUES (?, ?, ?)
+   ON DUPLICATE KEY UPDATE
+     phone_number = ?,
+     owner_uid = ?,
+     updated_at = CURRENT_TIMESTAMP`,
+  [phone, expoPushToken, req.firebaseUser.uid, phone, req.firebaseUser.uid]
+);
 
     return res.status(201).json({ message: 'Push token saved.' });
   } catch (error) {
