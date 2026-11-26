@@ -237,15 +237,24 @@ function VoiceMessageButton({
   return (
     <View>
       <Pressable
-        accessibilityRole="button"
-        disabled={busy || (disabled && !recording)}
-        onPress={toggleRecording}
-        style={{ paddingVertical: 12, paddingHorizontal: 8 }}
-      >
-        <Text style={{ color: recording ? '#A32626' : '#12395A' }}>
-          {recording ? t('stopRecording') : t('recordVoice')}
-        </Text>
-      </Pressable>
+  accessibilityRole="button"
+  disabled={busy || (disabled && !recording)}
+  onPress={toggleRecording}
+  style={[
+    styles.primaryButton,
+    {
+      alignSelf: 'flex-start',
+      marginTop: 8,
+      marginBottom: 8,
+      opacity: busy || (disabled && !recording) ? 0.5 : 1,
+    },
+    recording && { backgroundColor: '#A32626' },
+  ]}
+>
+  <Text style={styles.primaryButtonText}>
+    {recording ? t('stopRecording') : t('recordVoice')}
+  </Text>
+</Pressable>
       {clipReady && <Text>{t('voiceRecorded')}</Text>}
     </View>
   );
@@ -1116,13 +1125,13 @@ const idToken = await firebaseUser.getIdToken();
       }
       if (auth().currentUser?.uid !== firebaseUser.uid) return;
 
+setChatMessages((current) => [
+  ...current,
+  { role: 'assistant', content: result.reply },
+]);
+
 if (voice) {
   Speech.speak(result.reply, { language: speechLocale[replyLanguage] });
-} else {
-  setChatMessages((current) => [
-    ...current,
-    { role: 'assistant', content: result.reply },
-  ]);
 }
     } catch (error) {
       Alert.alert(t('chatUnavailable'), t('retry'));
@@ -1626,19 +1635,29 @@ contentContainerStyle={
 
     <Pressable
   accessibilityRole="button"
+  hitSlop={4}
   disabled={chatLoading || !chatLanguage || !ticketDraft.trim()}
   onPress={() => {
     if (chatLanguage) void submitTicketDraft(chatLanguage);
   }}
-  style={{ paddingVertical: 12 }}
+  style={({ pressed }) => [
+  styles.primaryButton,
+  { alignSelf: 'flex-start', minHeight: 0, paddingVertical: 8, marginTop: 10 },
+  (chatLoading || !ticketDraft.trim() || pressed) && { opacity: 0.6 },
+]}
 >
   <Text>{ui('submitTicket')}</Text>
 </Pressable>
 
     <Pressable
       accessibilityRole="button"
+      hitSlop={4}
       onPress={() => setTicketDraft(null)}
-      style={{ paddingVertical: 12 }}
+      style={({ pressed }) => [
+  styles.secondaryButton,
+  { alignSelf: 'flex-start', minHeight: 0, paddingVertical: 8, marginTop: 8 },
+  pressed && { opacity: 0.7 },
+]}
     >
       <Text>{ui('cancelDraft')}</Text>
     </Pressable>
@@ -1938,8 +1957,8 @@ moduleGrid: {
   marginTop: 8,
 },
 chatHistory: {
-  flex: 1,
-minHeight: 0,
+  flexGrow: 0,
+  maxHeight: 300,
   marginTop: 12,
   borderWidth: 1,
   borderColor: '#D9E2EC',
