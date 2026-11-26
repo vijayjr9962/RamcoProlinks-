@@ -63,6 +63,99 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+app.post(
+  '/api/chat/transcribe',
+  requireFirebaseAuth,
+  express.raw({ type: 'audio/mp4', limit: '2mb' }),
+  async (req, res) => {
+    if (!req.is('audio/mp4')) {
+      return res.status(415).json({ message: 'Send an Android M4A recording.' });
+    }
+
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ message: 'The recording was empty.' });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    const model = process.env.GEMINI_AUDIO_MODEL || process.env.GEMINI_MODEL;
+    if (!apiKey || !model) {
+      return res.status(503).json({ message: 'Voice transcription needs server setup.' });
+    }
+
+    try {
+      const url =
+        `https://generativelanguage.googleapis.com/v1beta/models/` +
+        `${encodeURIComponent(model)}:generateContent`;
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{
+              text: 'Transcribe the recording in its original language. Preserve the speaker’s words, including ticket requests. Do not answer or carry out the request. Return an empty transcript if speech is unintelligible. Use Unknown if the language is unclear or outside the supported languages.',
+            }],
+          },
+          contents: [{
+            role: 'user',
+            parts: [{
+              inlineData: {
+                mimeType: 'audio/mp4',
+                data: req.body.toString('base64'),
+              },
+            }],
+          }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                transcript: { type: 'STRING' },
+                language: {
+                  type: 'STRING',
+                  enum: ['English', 'Tamil', 'Hindi', 'Unknown'],
+                },
+              },
+              required: ['transcript', 'language'],
+            },
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        console.error('Voice transcription provider status:', response.status);
+        return res.status(502).json({ message: 'Voice transcription is unavailable.' });
+      }
+
+      const data = await response.json();
+      const text = (data.candidates?.[0]?.content?.parts ?? [])
+        .map(part => part.text || '')
+        .join('');
+      const result = JSON.parse(text);
+      const transcript = typeof result.transcript === 'string'
+        ? result.transcript.trim()
+        : '';
+
+      if (!transcript) {
+        return res.status(422).json({ message: 'Please say that again.' });
+      }
+
+      const language = ['English', 'Tamil', 'Hindi'].includes(result.language)
+        ? result.language
+        : 'Unknown';
+
+      return res.json({ transcript, language });
+    } catch (error) {
+      console.error('Voice transcription failed:', error.name);
+      return res.status(502).json({ message: 'Could not transcribe the recording.' });
+    }
+  }
+);
+
 const supportIssues = new Map([
   ['qr_scan', new Set(['camera_not_opening', 'qr_not_recognized'])],
   ['product_catalog', new Set(['catalog_not_loading', 'product_missing'])],
@@ -77,7 +170,16 @@ app.post('/api/support-requests', requireFirebaseAuth, async (req, res) => {
   module: moduleName,
   issue_code: issueCode,
   user_remark: rawRemark = '',
+  client_request_id: clientRequestId = null,
 } = req.body ?? {};
+
+  if (
+  clientRequestId !== null &&
+  (typeof clientRequestId !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(clientRequestId))
+) {
+  return res.status(400).json({ message: 'Invalid client request ID.' });
+}
 
   if (!supportIssues.get(moduleName)?.has(issueCode)) {
     return res.status(400).json({
@@ -99,27 +201,55 @@ if (moduleName === 'other' && !userRemark) {
   });
 }
 
+  const ownerUid = req.firebaseUser.uid;
+
   try {
-    const [result] = await pool.execute(
-  `INSERT INTO support_requests (owner_uid, module, issue_code, user_remark)
-   VALUES (?, ?, ?, ?)`,
-  [req.firebaseUser.uid, moduleName, issueCode, userRemark || null]
-);
+    let result;
+
+    try {
+      [result] = await pool.execute(
+        `INSERT INTO support_requests
+           (owner_uid, module, issue_code, user_remark, client_request_id)
+         VALUES (?, ?, ?, ?, ?)`,
+        [ownerUid, moduleName, issueCode, userRemark || null, clientRequestId]
+      );
+    } catch (error) {
+      if (!clientRequestId || error.code !== 'ER_DUP_ENTRY') {
+        throw error;
+      }
+
+      const [rows] = await pool.execute(
+        `SELECT CAST(id AS CHAR) AS id, status
+         FROM support_requests
+         WHERE owner_uid = ? AND client_request_id = ?
+         LIMIT 1`,
+        [ownerUid, clientRequestId]
+      );
+
+      if (!rows[0]) {
+        throw error;
+      }
+
+      return res.status(200).json({
+        id: rows[0].id,
+        status: rows[0].status,
+      });
+    }
+
+    try {
+      await notifySupportEngineers(result.insertId);
+    } catch (pushError) {
+      console.error('Ticket saved, but engineer push failed:', pushError.message);
+    }
 
     return res.status(201).json({
       id: String(result.insertId),
       status: 'received',
     });
-    try {
-  await notifySupportEngineers(result.insertId);
-} catch (pushError) {
-  console.error('Ticket saved, but engineer push failed:', pushError.message);
-}
   } catch (error) {
     console.error('Could not create support request:', error.code);
     return res.status(500).json({ message: 'Could not submit your request.' });
-  }
-});
+  }});
 
 // 2. Show the signed-in user's 50 most recent requests.
 app.get('/api/support-requests', requireFirebaseAuth, async (req, res) => {

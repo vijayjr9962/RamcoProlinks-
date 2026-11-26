@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import auth from '@react-native-firebase/auth';
+import { randomUUID } from 'expo-crypto';
+import { useAppText, useSupportLabel } from './AppLanguage';
+
 
 const STATUS_BADGES = {
   received: {
@@ -85,9 +88,13 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
   const [selectedModule, setSelectedModule] = useState<SupportModule | null>(null);
   const [selectedIssue, setSelectedIssue] = useState('');
   const [userRemark, setUserRemark] = useState('');
+  const pendingRequestId = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formMessage, setFormMessage] = useState('');
   const [refreshCount, setRefreshCount] = useState(0);
+  const t = useAppText();
+  const supportLabel = useSupportLabel();
+
   useEffect(() => {
     let active = true;
 
@@ -139,6 +146,8 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
     if (!user) throw new Error('Please sign in again.');
 
     const token = await user.getIdToken();
+    const requestId = pendingRequestId.current ?? randomUUID();
+pendingRequestId.current = requestId;
     const response = await fetch(`${apiBaseUrl}/api/support-requests`, {
       method: 'POST',
       headers: {
@@ -149,6 +158,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
         module: selectedModule,
         issue_code: selectedIssue,
         user_remark: userRemark.trim(),
+        client_request_id: requestId,
 
       }),
     });
@@ -162,6 +172,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
     }
 
     const result = await response.json();
+    pendingRequestId.current = null;
     setFormMessage(`Request #${result.id} received.`);
     setUserRemark('');
     setShowForm(false);
@@ -178,11 +189,12 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
   return (
     <View style={{ padding: 20, backgroundColor: 'white', borderRadius: 16 }}>
       <Pressable onPress={onBack} accessibilityRole="button">
-        <Text>‹ Back to home</Text>
+        <Text>‹ {t('backHome')}</Text>
       </Pressable>
 
-      <Text style={{ fontSize: 24, fontWeight: '600', marginVertical: 16 }}>
-        My Support Requests
+/*ticket card*/
+      <Text style={{ fontSize: 28, fontWeight: '700', color: '#102A43', marginVertical: 16 }}>
+        {t('myRequests')}
       </Text>
 
         {!showForm ? (
@@ -192,15 +204,22 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
       setFormMessage('');
       setShowForm(true);
     }}
-    style={{ paddingVertical: 12 }}
+    style={({ pressed }) => ({
+  minHeight: 48,
+  alignItems: 'center',
+  justifyContent: 'center',
+  backgroundColor: pressed ? '#163E64' : '#0B2E52',
+  borderRadius: 10,
+  marginBottom: 18,
+})}
   >
-    <Text style={{ color: '#005A9C', fontWeight: '700' }}>
-      + Raise a request
+    <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '700' }}>
+      {t('raiseRequest')}
     </Text>
   </Pressable>
 ) : (
   <View style={{ gap: 10, marginBottom: 16 }}>
-    <Text style={{ fontWeight: '600' }}>1. Which module needs help?</Text>
+    <Text style={{ fontWeight: '600' }}>{t('whichModule')}</Text>
 
     {(Object.keys(SUPPORT_OPTIONS) as SupportModule[]).map((key) => (
       <Pressable
@@ -214,14 +233,14 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
         style={{ paddingVertical: 6 }}
       >
         <Text>
-          {selectedModule === key ? '●' : '○'} {SUPPORT_OPTIONS[key].label}
+          {selectedModule === key ? '●' : '○'} {supportLabel(key)}
         </Text>
       </Pressable>
     ))}
 
     {selectedModule && (
       <>
-        <Text style={{ fontWeight: '600' }}>2. What happened?</Text>
+        <Text style={{ fontWeight: '600' }}>{t('whatHappened')}</Text>
 
         {Object.entries(SUPPORT_OPTIONS[selectedModule].issues).map(
           ([code, label]) => (
@@ -231,7 +250,7 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
               onPress={() => setSelectedIssue(code)}
               style={{ paddingVertical: 6 }}
             >
-              <Text>{selectedIssue === code ? '●' : '○'} {label}</Text>
+              <Text>{selectedIssue === code ? '●' : '○'} {supportLabel(code)}</Text>
             </Pressable>
           )
         )}
@@ -242,14 +261,14 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
   <View>
     <Text style={{ fontWeight: '600', marginBottom: 6 }}>
       {selectedModule === 'other'
-        ? 'Describe your issue (required)'
-        : 'Additional remarks (optional)'}
+        ? 	t('describeIssue')
+        : t('additionalRemarks')}
     </Text>
 
     <TextInput
       value={userRemark}
       onChangeText={setUserRemark}
-      placeholder="Tell the support team what happened"
+      placeholder={t('supportHint')}
       multiline
       maxLength={1000}
       editable={!submitting}
@@ -276,21 +295,22 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
       }}
     >
       <Text style={{ color: 'white', textAlign: 'center' }}>
-        {submitting ? 'Submitting…' : 'Submit request'}
+        {submitting ? t('submitting') : t('submitRequest')}
       </Text>
     </Pressable>
 
     <Pressable
       disabled={submitting}
-      onPress={() => {
-        setUserRemark('');
-        setShowForm(false);
-        setSelectedModule(null);
-        setSelectedIssue('');
-        setFormMessage('');
+     onPress={() => {
+  pendingRequestId.current = null;
+  setUserRemark('');
+  setShowForm(false);
+  setSelectedModule(null);
+  setSelectedIssue('');
+  setFormMessage('');
       }}
     >
-      <Text>Cancel</Text>
+      <Text>{t('cancel')}</Text>
     </Pressable>
   </View>
 )}
@@ -305,43 +325,64 @@ export default function SupportRequests({ apiBaseUrl, onBack }: Props) {
       {!!error && <Text>{error}</Text>}
 
       {!loading && !error && requests.length === 0 && (
-        <Text>You have no support requests yet.</Text>
+        <Text>{t('noRequests')}</Text>
       )}
 
-     {requests.map((request) => (
-  <View key={request.id} style={{ paddingVertical: 12 }}>
-    <Text>{displayLabel(request.module)}</Text>
+     {requests.map((request) => {
+  const badge = STATUS_BADGES[request.status];
 
-<View
-  style={{
-    alignSelf: 'flex-start',
-    marginTop: 6,
-    marginBottom: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    backgroundColor: STATUS_BADGES[request.status].backgroundColor,
-  }}
->
-  <Text
-    style={{
-      color: STATUS_BADGES[request.status].color,
-      fontWeight: '700',
-    }}
-  >
-    {STATUS_BADGES[request.status].label}
-  </Text>
-</View>
+  return (
+    <View
+      key={request.id}
+      style={{
+        padding: 16,
+        marginBottom: 12,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 1,
+        borderColor: '#CFD8E3',
+        borderRadius: 14,
+      }}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontSize: 17, fontWeight: '700', color: '#102A43' }}>
+            {supportLabel(request.issue_code)}
+          </Text>
+          <Text style={{ marginTop: 4, fontSize: 14, color: '#526579' }}>
+            Request #{request.id}
+          </Text>
+        </View>
 
-    {request.user_remark ? (
-      <Text>Your remark: {request.user_remark}</Text>
-    ) : null}
+        <View
+          style={{
+            backgroundColor: badge.backgroundColor,
+            borderRadius: 12,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+          }}
+        >
+          <Text style={{ color: badge.color, fontWeight: '700' }}>
+            {t(request.status)}
+          </Text>
+        </View>
+      </View>
 
-    {request.engineer_remark ? (
-      <Text>Engineer’s remark: {request.engineer_remark}</Text>
-    ) : null}
-  </View>
-))}
+      {!!request.user_remark && (
+        <Text style={{ marginTop: 12, color: '#334E68' }}>
+          <Text style={{ fontWeight: '600' }}>Your remark: </Text>
+          {request.user_remark}
+        </Text>
+      )}
+
+      {!!request.engineer_remark && (
+        <Text style={{ marginTop: 8, color: '#334E68' }}>
+          <Text style={{ fontWeight: '600' }}>Engineer’s reply: </Text>
+          {request.engineer_remark}
+        </Text>
+      )}
+    </View>
+  );
+})}
     </View>
   );
 }

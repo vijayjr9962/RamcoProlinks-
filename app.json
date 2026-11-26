@@ -26,6 +26,7 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      "expo-audio",
       "expo-notifications",
       "expo-router",
       [

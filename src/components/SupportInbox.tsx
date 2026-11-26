@@ -1,6 +1,7 @@
 import auth from '@react-native-firebase/auth';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Button, Text, TextInput, View } from 'react-native';
+import { useAppText, useSupportLabel } from './AppLanguage';
 
 type Ticket = {
   id: string;
@@ -23,6 +24,8 @@ export default function SupportInbox({ apiBaseUrl, onBack }: Props) {
   const [resolutionById, setResolutionById] = useState<Record<string, string>>({});
   const [refresh, setRefresh] = useState(0);
   const seenIds = useRef<Set<string> | null>(null);
+  const t = useAppText();
+  const supportLabel = useSupportLabel();
 
   useEffect(() => {
     let active = true;
@@ -130,7 +133,7 @@ if (action === 'complete' && !resolution) {
   return (
     <View style={{ padding: 16, gap: 12, backgroundColor: 'white' }}>
       <Button title="Back to home" onPress={onBack} />
-      <Text style={{ fontSize: 24, fontWeight: '600' }}>Support Inbox</Text>
+      <Text style={{ fontSize: 24, fontWeight: '600' }}>{t('supportInbox')}</Text>
 
       {loading && <Text>Loading requests…</Text>}
       {!!error && <Text>{error}</Text>}
@@ -142,20 +145,20 @@ if (action === 'complete' && !resolution) {
         <View key={ticket.id} style={{ paddingVertical: 10, gap: 6 }}>
           <Text style={{ fontWeight: '700' }}>Request #{ticket.id}</Text>
           <Text>{ticket.module.replace(/_/g, ' ')} · {ticket.issue_code.replace(/_/g, ' ')}</Text>
-          <Text>{ticket.status === 'received' ? 'Waiting for review' : 'Assigned to you'}</Text>
+          <Text>{ticket.status === 'received' ? t('waitingForReview') : t('assignedToYou')}</Text>
           {!!ticket.user_remark && <Text>User’s remarks: {ticket.user_remark}</Text>}
 
 {ticket.status === 'in_progress' && (
   <View>
     <Text style={{ fontWeight: '600', marginBottom: 6 }}>
-      Resolution remark (visible to the user)
+      {t('resolutionRemark')}
     </Text>
     <TextInput
       value={resolutionById[ticket.id] ?? ''}
       onChangeText={(text) =>
         setResolutionById((current) => ({ ...current, [ticket.id]: text }))
       }
-      placeholder="Explain what you did to resolve this issue"
+      placeholder={t('resolutionHint')}
       multiline
       maxLength={1000}
       editable={busyId !== ticket.id}
@@ -171,7 +174,7 @@ if (action === 'complete' && !resolution) {
   </View>
 )}
           <Button
-            title={ticket.status === 'received' ? 'Take request' : 'Mark completed'}
+            title={ticket.status === 'received' ? t('takeRequest') : t('markCompleted')}
             disabled={busyId !== null}
             onPress={() => updateTicket(
               ticket.id,
