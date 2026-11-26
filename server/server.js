@@ -891,7 +891,7 @@ const phone = firebasePhone.slice(3);
     });
   }
 
-  const dailyLimit = Math.max(1, Number(process.env.CHAT_DAILY_LIMIT) || 20);
+  const dailyLimit = Math.max(1, Number(process.env.CHAT_DAILY_LIMIT) || 100);
 
   try {
     const [usageRows] = await pool.execute(
