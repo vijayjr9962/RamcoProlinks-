@@ -97,7 +97,15 @@ app.post(
         body: JSON.stringify({
           systemInstruction: {
             parts: [{
-              text: 'Transcribe the recording in its original language. Preserve the speaker’s words, including ticket requests. Do not answer or carry out the request. Return an empty transcript if speech is unintelligible. Use Unknown if the language is unclear or outside the supported languages.',
+              text: [
+  'Transcribe the speaker’s words in their original language. Preserve colloquial speech, regional pronunciation, and code-switching between Tamil, Hindi, and English.',
+  'Use Tamil script for Tamil words and Devanagari for Hindi words when clear. Keep English app terms such as QR, PDF, coupon, and catalog in English.',
+  'Set language by the main language of the sentence. English technical terms alone do not make a Tamil or Hindi sentence English.',
+  'Example: "QR work aaga maatingudhu nu" is Tamil and should be transcribed as "QR வேலை செய்ய மாட்டேங்குது".',
+  'Example: "Coupon redeem nahi ho raha" is Hindi and should be transcribed as "Coupon redeem नहीं हो रहा".',
+  'Example: "The QR code won’t scan" is English.',
+  'Use Unknown when the dominant language is unclear. Return an empty transcript if the speech is unintelligible. Preserve ticket commands exactly in meaning. Only transcribe.',
+].join(' '),
             }],
           },
           contents: [{
@@ -749,7 +757,7 @@ Never silently drop a requested filter. Never return SQL or calculated figures.`
   return JSON.parse(text);
 }
 
-async function classifyChatQuestion(messages) {
+async function classifyChatQuestion(messages, language) {
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
   const response = await fetch(
@@ -767,6 +775,11 @@ async function classifyChatQuestion(messages) {
             text: `Classify the user's latest question for the Ramco Prolinks app.
 Understand typos, informal grammar, English, Tamil, Hindi, and mixed-language questions.
 Use earlier messages only to understand references in the latest question.
+Interpret colloquial Tamil, Hindi, and English, including Tamil and Hindi written in Latin letters. English app terms can appear inside Tamil or Hindi sentences.
+- "QR work aaga maatingudhu nu" means QR scanning is not working. Intent: app_help.
+- "PDF open aagala" means the product PDF will not open. Intent: app_help.
+- "Coupon redeem nahi ho raha" means coupon redemption is failing. Intent: app_help.
+When the issue is clear, give a useful troubleshooting step. For QR problems, ask whether the camera fails to open or the code fails to scan if the user has not said which.
 Choose exactly one label:
 - total_sales: asks for the overall sales amount across the entire dataset, without filters.
 - other_sales: any sales question about a named country, year, quarter, product
@@ -779,19 +792,39 @@ Choose exactly one label:
 - last_two_months: asks for sales in the previous two completed calendar months. Examples: "show last two month sales", "last 2 mnth sale", "past two months sales".
 - latest_two_data_months: explicitly asks for the latest two months available in the dataset, even if the data is historical.
 - other_sales: asks for any other sales breakdown, filter, comparison, or calculation.
-Example: "wat is our totl sale" means total_sales.
-- app_help: asks about QR scanning, the product catalog, product PDFs, or coupon redemption.
-- clarify: the user's meaning is unclear even with the conversation.
-- unrelated: anything else.
-Examples: "wat is our totl sale" means total_sales. "last 2 mnth sale" means other_sales.
-Return only the label. Do not answer the question.`,
+Example: "last 2 mnth sale" means last_two_months.
+Return a JSON object with intent and reply.
+For app_help, answer the latest question in ${language}.
+Help only with QR scanning, the product catalog, product PDFs, and coupon redemption.
+Use simple words. Do not invent prices, coupon rules, or account details.
+For clarify, ask one short clarification in ${language}.
+For unrelated, briefly describe the supported topics in ${language}.
+For any sales intent, set reply to an empty string.`,
           }],
         },
         contents: [{
           role: 'user',
           parts: [{ text: JSON.stringify(messages) }],
         }],
-        generationConfig: { temperature: 0 },
+        generationConfig: {
+  temperature: 0,
+  responseMimeType: 'application/json',
+  responseJsonSchema: {
+    type: 'object',
+    properties: {
+      intent: {
+        type: 'string',
+        enum: [
+          'total_sales', 'last_month', 'last_two_months',
+          'latest_two_data_months', 'other_sales',
+          'app_help', 'clarify', 'unrelated',
+        ],
+      },
+      reply: { type: 'string' },
+    },
+    required: ['intent', 'reply'],
+  },
+},
       }),
     }
   );
@@ -801,26 +834,16 @@ Return only the label. Do not answer the question.`,
   }
 
   const data = await response.json();
-  const label = data.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text || '')
-    .join('')
-    .trim();
+const text = data.candidates?.[0]?.content?.parts
+  ?.filter((part) => !part.thought)
+  .map((part) => part.text || '')
+  .join('');
 
-  const allowed = [
-  'total_sales',
-  'last_month',
-  'last_two_months',
-  'latest_two_data_months',
-  'other_sales',
-  'app_help',
-  'clarify',
-  'unrelated',
-];
-  if (!allowed.includes(label)) {
-    throw new Error('Gemini returned an unrecognized question type.');
-  }
-
-  return label;
+const decision = JSON.parse(text || '{}');
+return {
+  intent: decision.intent,
+  reply: typeof decision.reply === 'string' ? decision.reply.trim() : '',
+};
 }
 
 app.post('/api/chat', requireFirebaseAuth, async (req, res) => {  
@@ -899,12 +922,14 @@ if (latestMessage.role !== 'user') {
   return res.status(400).json({ message: 'Send a user question first.' });
 }
 
-const intent = await classifyChatQuestion(safeMessages);
+const { intent, reply: appReply } =
+  await classifyChatQuestion(safeMessages, language);
 
 if (intent === 'clarify') {
-  return res.json({
-    reply: 'Could you clarify what you want to know about the app or the sales data?',
-  });
+  if (!appReply) {
+    return res.status(502).json({ message: 'The AI returned an empty reply.' });
+  }
+  return res.json({ reply: appReply });
 }
 
   const [allowedUsers] = await pool.execute(
