@@ -932,7 +932,10 @@ if (intent === 'clarify') {
   return res.json({ reply: appReply });
 }
 
-  const [allowedUsers] = await pool.execute(
+
+
+if (['total_sales', 'last_month', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
+    const [allowedUsers] = await pool.execute(
     `SELECT 1 FROM report_access
      WHERE phone_number = ? AND can_view_reports = 1
      LIMIT 1`,
@@ -944,8 +947,6 @@ if (intent === 'clarify') {
       message: 'Your account does not have access to sales reports.',
     });
   }
-
-if (['total_sales', 'last_month', 'last_two_months', 'latest_two_data_months', 'other_sales'].includes(intent)) {
 if (intent === 'other_sales') {
   const plan = await planSalesSummary(safeMessages);
 
