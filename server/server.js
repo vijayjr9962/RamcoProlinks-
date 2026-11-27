@@ -63,6 +63,67 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+async function requireAppAdmin(req, res, next) {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT 1 FROM app_admins
+       WHERE firebase_uid = ? AND active = TRUE
+       LIMIT 1`,
+      [req.firebaseUser.uid]
+    );
+
+    if (rows.length === 0) {
+      return res.status(403).json({ message: 'Admin access required.' });
+    }
+
+    next();
+  } catch (error) {
+    console.error('Admin permission check failed:', error.code);
+    return res.status(500).json({ message: 'Could not verify admin access.' });
+  }
+}
+
+app.get('/api/admin/access', requireFirebaseAuth, requireAppAdmin, (_req, res) => {
+  return res.json({ isAdmin: true });
+});
+
+app.post(
+  '/api/admin/chat-quota/reset',
+  requireFirebaseAuth,
+  requireAppAdmin,
+  async (req, res) => {
+    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+
+    if (!/^\d{10}$/.test(phone)) {
+      return res.status(400).json({ message: 'Enter a 10-digit phone number.' });
+    }
+
+    try {
+      const [result] = await pool.execute(
+        `INSERT INTO chat_quota_resets (phone_number, reset_after_id, admin_uid)
+         SELECT ?, (
+           SELECT COALESCE(MAX(id), 0)
+           FROM chat_conversations
+           WHERE phone_number = ?
+         ), ?
+         WHERE EXISTS (
+           SELECT 1 FROM registrations WHERE phone_number = ?
+         )`,
+        [phone, phone, req.firebaseUser.uid, phone]
+      );
+
+      if (result.affectedRows === 0) {
+        return res.status(404).json({ message: 'No registered user has that phone number.' });
+      }
+
+      return res.json({ message: 'Daily chat usage reset.' });
+    } catch (error) {
+      console.error('Chat quota reset failed:', error.code);
+      return res.status(500).json({ message: 'Could not reset daily chat usage.' });
+    }
+  }
+);
+
 app.post(
   '/api/chat/transcribe',
   requireFirebaseAuth,
@@ -898,15 +959,17 @@ const phone = firebasePhone.slice(3);
   `SELECT COUNT(*) AS used
    FROM chat_conversations
    WHERE phone_number = ?
+     AND id > COALESCE((
+       SELECT MAX(reset_after_id)
+       FROM chat_quota_resets
+       WHERE phone_number = ?
+     ), 0)
      AND created_at >= CONVERT_TZ(
-       CONCAT(
-         DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+05:30')),
-         ' 00:00:00'
-       ),
+       CONCAT(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+05:30')), ' 00:00:00'),
        '+05:30',
        '+00:00'
      )`,
-  [phone]
+  [phone, phone]
 );
     const usedToday = Number(usageRows[0]?.used ?? 0);
     if (usedToday >= dailyLimit) {
